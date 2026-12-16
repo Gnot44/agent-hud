@@ -1,0 +1,37 @@
+{
+  "name": "agent-hud",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "start": "next start -p 3000",
+    "hud": "node scripts/run-hud.mjs",
+    "hud:dev": "node scripts/run-hud.mjs --dev",
+    "hud:lan": "node scripts/run-hud.mjs --lan",
+    "vault:init": "node scripts/init-vault.mjs",
+    "test": "vitest run",
+    "test:py": "py -3 -m unittest discover -s collector/tests -v",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm run test:py && npm test"
+  },
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.469.0",
+    "next": "^15.1.7",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwind-merge": "^2.6.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.0.0",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.187.0",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.5"
+  }
+}

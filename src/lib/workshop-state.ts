@@ -1,0 +1,1024 @@
+import type {
+  AgentName,
+  AgentTask,
+  AgentTelemetry,
+  HeartbeatStatus,
+  HudSnapshot,
+  MissionStep,
+  ToolCategory,
+} from "./types";
+import { getDepartmentTheme, normalizeTeamId } from "./department-blueprints";
+
+export type WorkshopMode =
+  | "idle"
+  | "antigravity_solo"
+  | "handoff"
+  | "aiva_working"
+  | "aiva_qa_auditing"
+  | "aiva_chief_active"
+  | "brainstorming"
+  | "both_working"
+  | "alert";
+
+export type ToolActionKind = "blueprint" | "weld" | "radar" | "idle";
+
+// ── Multi-Team Roster (Phase D.2a) — pure types, client-safe (no node imports) ──
+// Phase E: widened to ANY normalized custom department slug (plus the reserved "all" zone).
+export type TeamZoneId = "all" | string;
+export type RosterTeamId = string;
+export type RosterHatStyle =
+  | "antenna"
+  | "hardhat"
+  | "glasses"
+  | "headset"
+  | "beret"
+  | "crown";
+
+export interface RosterBotInput {
+  slug: string;
+  name?: string;
+  team?: string;
+  team_label?: string;
+  teamLabel?: string;
+  color?: string;
+  hat?: string;
+  local_only?: boolean;
+  localOnly?: boolean;
+  skills?: string[];
+}
+
+export interface RosterBotVisual {
+  slug: string;
+  name: string;
+  team: RosterTeamId;
+  teamLabel?: string;
+  color: string;
+  hat: RosterHatStyle;
+  localOnly: boolean;
+  status: "idle" | "working" | "completed" | "error";
+  speech: string | null;
+}
+
+export interface CrossTeamDeliveryState {
+  active: boolean;
+  fromTeam: RosterTeamId;
+  toTeam: RosterTeamId;
+  targetSlug: string;
+  label: string;
+  color: string;
+}
+
+const ROSTER_HAT_STYLES: readonly string[] = [
+  "antenna",
+  "hardhat",
+  "glasses",
+  "headset",
+  "beret",
+  "crown",
+];
+
+export function resolveRosterTeamMeta(bot: RosterBotInput): {
+  team: RosterTeamId;
+  color: string;
+  hat: RosterHatStyle;
+  teamLabel: string;
+} {
+  // Phase E: an explicit valid team slug is preserved as-is (custom departments
+  // like `accounting` survive); keyword heuristic only when no usable team.
+  const explicit = normalizeTeamId(bot.team);
+  let team: RosterTeamId;
+  if (explicit) {
+    team = explicit;
+  } else {
+    const haystack = [bot.team ?? "", bot.slug ?? "", ...(bot.skills ?? [])]
+      .join(" ")
+      .toLowerCase();
+    if (/market|campaign|content|copy|social|brand|seo|ads|slide|canva/.test(haystack))
+      team = "marketing";
+    else if (/secretary|outlook|inbox|calendar|weekly|office|mail|admin|hr/.test(haystack))
+      team = "office";
+    else if (/ux-strategist|critic|pm|chief|strategy|command/.test(haystack))
+      team = "command";
+    else team = "engineering";
+  }
+  const theme = getDepartmentTheme(team);
+  const color =
+    typeof bot.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(bot.color)
+      ? bot.color
+      : theme.color;
+  const hat =
+    typeof bot.hat === "string" && ROSTER_HAT_STYLES.includes(bot.hat)
+      ? (bot.hat as RosterHatStyle)
+      : theme.hat;
+  const teamLabel =
+    (typeof bot.team_label === "string" && bot.team_label.trim()) ||
+    (typeof bot.teamLabel === "string" && bot.teamLabel.trim()) ||
+    theme.label;
+  return { team, color, hat, teamLabel };
+}
+
+export interface WorkshopSceneState {
+  mode: WorkshopMode;
+  antigravityAtCenter: boolean;
+  antigravityAction: ToolActionKind;
+  antigravityTool: ToolCategory | null;
+  antigravitySpeech: string;
+  antigravityStatus: HeartbeatStatus;
+  aivaActive: boolean;
+  aivaAction: ToolActionKind;
+  aivaTool: ToolCategory | null;
+  aivaSpeech: string;
+  aivaStatus: HeartbeatStatus;
+  aivaConnState: "online" | "offline" | "error";
+  aivaBuilderConnState: "online" | "offline" | "error";
+  aivaQaConnState: "online" | "offline" | "error";
+  aivaCriticConnState: "online" | "offline" | "error";
+  aivaErrorReason: string | null;
+  aivaFallbackSolo: boolean;
+  aivaServerUrl: string | null;
+  aivaQaActive: boolean;
+  aivaQaTool: ToolCategory | null;
+  aivaQaSpeech: string;
+  aivaQaStatus: HeartbeatStatus;
+  aivaCriticActive: boolean;
+  aivaCriticTool: ToolCategory | null;
+  aivaCriticSpeech: string;
+  aivaCriticStatus: HeartbeatStatus;
+  aivaChiefActive: boolean;
+  aivaChiefStatus: HeartbeatStatus;
+  aivaChiefConnState: "online" | "offline" | "error";
+  aivaChiefProject: string | null;
+  aivaChiefActivity: string | null;
+  aivaChiefPrivate: boolean;
+  aivaChiefAwaitingInput: boolean;
+  aivaChiefSpeech: string;
+  chiefAvatarRole: "antigravity" | "aiva_chief";
+  dualPmActive: boolean;
+  activeProject: string | null;
+  activeProjectPrivate: boolean;
+  activeActivityLabel: string | null;
+  handoffActive: boolean;
+  alertSeverity: "none" | "medium" | "high";
+  alertRuleLabel: string | null;
+  machineEnergy: number;
+  hostRamPct: number | null;
+  aivaPid: number | null;
+  activeCustomBot?: { slug: string; active: boolean; color: string } | null;
+  rosterBots: RosterBotVisual[];
+  crossTeamDelivery: CrossTeamDeliveryState | null;
+}
+
+export function mapToolToAction(tool: ToolCategory | null | undefined): ToolActionKind {
+  if (!tool) return "idle";
+  if (tool === "plan" || tool === "file") return "blueprint";
+  if (tool === "script" || tool === "powershell" || tool === "deploy") return "weld";
+  if (tool === "network" || tool === "sql" || tool === "api") return "radar";
+  return "idle";
+}
+
+const NOISE_SPEECH = new Set([
+  "update_steps",
+  "update_focus",
+  "manage_task",
+  "send_message",
+]);
+
+// Old rule_alert rows must never latch the red alert forever (e.g. after the user already approved)
+const RULE_ALERT_TTL_MS = 15_000;
+// Specialist Guest Bot (2.4a): a bot_id task keeps the guest rig on stage for 5 minutes after it started
+const CUSTOM_BOT_RECENT_TTL_MS = 5 * 60_000;
+// Decorative banner junk like '==========' from invoke-aiva scripts is never real speech
+const DECORATIVE_SPEECH_RE = /^[-=_*#~:\s]{5,}$/;
+
+function isWithinTtl(createdAt: string, serverTime: string, ttlMs: number): boolean {
+  const created = Date.parse(createdAt);
+  const now = Date.parse(serverTime);
+  if (Number.isNaN(created) || Number.isNaN(now)) return true; // unparseable timestamps fail open
+  return Math.abs(now - created) <= ttlMs;
+}
+
+function latestSpeechFor(
+  telemetry: AgentTelemetry[],
+  agent: AgentName,
+  fallback: string
+): string {
+  for (let i = telemetry.length - 1; i >= 0; i -= 1) {
+    const item = telemetry[i];
+    const summary = (item.speech_summary || "").trim();
+    if (
+      (item.source_agent === agent || item.target_agent === agent) &&
+      summary &&
+      !NOISE_SPEECH.has(summary.toLowerCase()) &&
+      !DECORATIVE_SPEECH_RE.test(summary) &&
+      !summary.startsWith("[agent-hud] Watching transcript:")
+    ) {
+      return summary;
+    }
+  }
+  return fallback;
+}
+
+function latestActiveTool(
+  tasks: AgentTask[],
+  agent: AgentName,
+  metricTool: ToolCategory | null | undefined
+): ToolCategory | null {
+  if (metricTool) return metricTool;
+  const running = tasks.find(
+    (t) =>
+      t.executor === agent &&
+      (t.status === "running" || t.status === "awaiting_approval")
+  );
+  return running ? running.tool_category : null;
+}
+
+export function deriveWorkshopState(
+  snapshot: HudSnapshot,
+  customBotsInput: RosterBotInput[] = []
+): WorkshopSceneState {
+  const agHb = snapshot.heartbeats.antigravity;
+  const aivaHb = snapshot.heartbeats.aiva;
+  const qaHb = snapshot.heartbeats.aiva_qa ?? {
+    agent_name: "aiva_qa" as const,
+    status: "idle" as const,
+    current_task_id: null,
+    metrics: {},
+    last_seen_at: aivaHb.last_seen_at,
+  };
+  const criticHb = snapshot.heartbeats.aiva_critic ?? {
+    agent_name: "aiva_critic" as const,
+    status: "idle" as const,
+    current_task_id: null,
+    metrics: {},
+    last_seen_at: aivaHb.last_seen_at,
+  };
+  // Legacy 4-heartbeat snapshots (pre-chief collectors/tests) must keep working
+  const chiefHb = snapshot.heartbeats.aiva_chief ?? {
+    agent_name: "aiva_chief" as const,
+    status: "idle" as const,
+    current_task_id: null,
+    metrics: {},
+    last_seen_at: aivaHb.last_seen_at,
+  };
+
+  // Monitor-Only: AIVA Chief (OpenCode Desktop) awaiting input is a soft amber signal,
+  // it must NEVER trigger the red EDR safety alert — only Builder/QA/Critic/Antigravity can.
+  const awaitingTask = snapshot.tasks.find(
+    (t) => t.status === "awaiting_approval" && t.executor !== "aiva_chief"
+  );
+  const latestTel =
+    snapshot.telemetry.length > 0
+      ? snapshot.telemetry[snapshot.telemetry.length - 1]
+      : null;
+
+  // rule_alert only counts while fresh; awaiting approvals alert forever until resolved
+  const ruleAlertActive =
+    latestTel?.event_type === "rule_alert" &&
+    isWithinTtl(latestTel.created_at, snapshot.serverTime, RULE_ALERT_TTL_MS);
+
+  const hasAlert =
+    Boolean(awaitingTask) ||
+    agHb.status === "awaiting_approval" ||
+    aivaHb.status === "awaiting_approval" ||
+    qaHb.status === "awaiting_approval" ||
+    criticHb.status === "awaiting_approval" ||
+    ruleAlertActive;
+
+  let alertSeverity: "none" | "medium" | "high" = "none";
+  let alertRuleLabel: string | null = null;
+  if (hasAlert) {
+    if (awaitingTask) {
+      alertSeverity = awaitingTask.risk_level === "high" ? "high" : "medium";
+      alertRuleLabel =
+        awaitingTask.matched_rules.length > 0
+          ? awaitingTask.matched_rules.map((r) => r.id).join(", ")
+          : awaitingTask.title;
+    } else if (ruleAlertActive) {
+      alertSeverity =
+        latestTel.raw_payload.risk_level === "high" ? "high" : "medium";
+      alertRuleLabel = latestTel.raw_payload.rule_id ?? "GLOBAL RULE";
+    } else {
+      alertSeverity = "medium";
+      alertRuleLabel = "APPROVAL REQUIRED";
+    }
+  }
+
+  const agWorking =
+    agHb.status === "working" ||
+    snapshot.tasks.some((t) => t.executor === "antigravity" && t.status === "running");
+  const aivaWorking =
+    aivaHb.status === "working" ||
+    snapshot.tasks.some((t) => t.executor === "aiva" && t.status === "running");
+  const qaWorking =
+    qaHb.status === "working" ||
+    snapshot.tasks.some((t) => t.executor === "aiva_qa" && t.status === "running");
+  const criticWorking =
+    criticHb.status === "working" ||
+    snapshot.tasks.some((t) => t.executor === "aiva_critic" && t.status === "running");
+  const chiefWorking =
+    chiefHb.status === "working" ||
+    snapshot.tasks.some((t) => t.executor === "aiva_chief" && t.status === "running");
+  const chiefAwaitingTask = snapshot.tasks.some(
+    (t) => t.executor === "aiva_chief" && t.status === "awaiting_approval"
+  );
+  // Soft "INPUT NEEDED (DESKTOP)" indicator — deliberately NOT part of hasAlert (Monitor-Only)
+  const aivaChiefAwaitingInput =
+    chiefHb.status === "awaiting_approval" ||
+    chiefHb.metrics.awaiting_desktop_input === true ||
+    chiefAwaitingTask;
+  const aivaChiefActive = chiefWorking || aivaChiefAwaitingInput;
+
+  const handoffActive =
+    !hasAlert &&
+    latestTel?.event_type === "handoff" &&
+    (aivaWorking || qaWorking || criticWorking);
+
+  // Critic only huddles with Antigravity at the Blueprint Table when no other AIVA unit is busy
+  const brainstormingActive = criticWorking && !aivaWorking && !qaWorking;
+
+  let mode: WorkshopMode = "idle";
+  const activeWorkersCount =
+    (agWorking ? 1 : 0) +
+    (aivaWorking ? 1 : 0) +
+    (qaWorking ? 1 : 0) +
+    (criticWorking ? 1 : 0) +
+    (aivaChiefActive ? 1 : 0);
+  if (hasAlert) {
+    mode = "alert";
+  } else if (handoffActive) {
+    mode = "handoff";
+  } else if (brainstormingActive) {
+    mode = "brainstorming";
+  } else if (activeWorkersCount >= 2) {
+    mode = "both_working";
+  } else if (qaWorking) {
+    mode = "aiva_qa_auditing";
+  } else if (aivaChiefActive) {
+    mode = "aiva_chief_active";
+  } else if (agWorking) {
+    mode = "antigravity_solo";
+  } else if (aivaWorking) {
+    mode = "aiva_working";
+  }
+
+  const agTool = latestActiveTool(
+    snapshot.tasks,
+    "antigravity",
+    agHb.metrics.active_tool
+  );
+  const aivaTool = latestActiveTool(
+    snapshot.tasks,
+    "aiva",
+    aivaHb.metrics.active_tool
+  );
+  const qaTool = latestActiveTool(
+    snapshot.tasks,
+    "aiva_qa",
+    qaHb.metrics.active_tool
+  );
+  const criticTool = latestActiveTool(
+    snapshot.tasks,
+    "aiva_critic",
+    criticHb.metrics.active_tool
+  );
+
+  // Role-first 4-slot 3D choreography: Slot #1 (Zone A Chief/PM) morphs Antigravity ⇄ AIVA Chief,
+  // keeping Slot #4 (Zone B Builder) 100% independent so Chief + Builder never collide!
+  const chiefAvatarRole: "antigravity" | "aiva_chief" =
+    aivaChiefActive && !agWorking ? "aiva_chief" : "antigravity";
+  // Dual-PM: Antigravity (Slot #1) AND AIVA Chief work at the same time — the 5th
+  // dedicated Chief avatar joins while Slot #1 stays ANTIGRAVITY at the Center Machine
+  const dualPmActive = agWorking && aivaChiefActive;
+  const antigravityAtCenter =
+    mode === "antigravity_solo" ||
+    mode === "aiva_chief_active" ||
+    (mode === "both_working" && (agWorking || chiefAvatarRole === "aiva_chief"));
+  const aivaActive =
+    aivaWorking || (mode === "handoff" && latestTel?.target_agent === "aiva");
+  const aivaQaActive =
+    qaWorking || (mode === "handoff" && latestTel?.target_agent === "aiva_qa");
+  const aivaCriticActive =
+    criticWorking || (mode === "handoff" && latestTel?.target_agent === "aiva_critic");
+
+  const aivaChiefStatus = chiefHb.status;
+  const aivaChiefProject = aivaChiefActive
+    ? chiefHb.metrics.project_name ??
+      snapshot.tasks.find(
+        (t) =>
+          t.executor === "aiva_chief" &&
+          (t.status === "running" || t.status === "awaiting_approval")
+      )?.title.match(/^\[([^\]]+)\]/)?.[1] ??
+      null
+    : null;
+  const aivaChiefActivity = aivaChiefActive ? chiefHb.metrics.activity_label ?? null : null;
+  const aivaChiefPrivate = aivaChiefActive && chiefHb.metrics.is_private === true;
+  const activeProject = aivaChiefProject;
+  const activeProjectPrivate = aivaChiefPrivate;
+  const activeActivityLabel = aivaChiefActivity;
+
+  const machineEnergy =
+    mode === "both_working"
+      ? 1.0
+      : mode === "antigravity_solo" ||
+          mode === "aiva_working" ||
+          mode === "aiva_qa_auditing" ||
+          mode === "aiva_chief_active" ||
+          mode === "brainstorming" ||
+          mode === "handoff"
+        ? 0.72
+        : mode === "alert"
+          ? 0.35
+          : 0.16;
+
+  const connStateOf = (
+    status: HeartbeatStatus
+  ): "online" | "offline" | "error" =>
+    status === "error" ? "error" : status === "offline" ? "offline" : "online";
+  const aivaBuilderConnState = connStateOf(aivaHb.status);
+  const aivaQaConnState = connStateOf(qaHb.status);
+  const aivaCriticConnState = connStateOf(criticHb.status);
+  // Chief rides on OpenCode Desktop, not the AIVA server — kept out of the banner aggregation
+  const aivaChiefConnState = connStateOf(chiefHb.status);
+  // Active Chief speech: telemetry first, then project-qualified fallback so a working
+  // Chief is NEVER shown idle standby text just because its telemetry row is missing
+  const aivaChiefSpeech =
+    aivaChiefConnState === "error"
+      ? chiefHb.metrics.last_error ?? "OpenCode Desktop connection failed"
+      : aivaChiefConnState === "offline"
+        ? "AIVA Chief ออฟไลน์ (OpenCode Desktop)"
+        : aivaChiefAwaitingInput
+          ? latestSpeechFor(
+              snapshot.telemetry,
+              "aiva_chief",
+              "ต้องการการป้อนข้อมูลจากผู้ใช้บน OpenCode Desktop"
+            )
+          : aivaChiefActive
+            ? latestSpeechFor(snapshot.telemetry, "aiva_chief", "") ||
+              (aivaChiefProject && aivaChiefActivity
+                ? `[${aivaChiefProject}] AIVA CHIEF • ${aivaChiefActivity}`
+                : aivaChiefActivity
+                  ? `AIVA CHIEF • ${aivaChiefActivity}`
+                  : "กำลังทำงานบน OpenCode Desktop")
+            : latestSpeechFor(
+                snapshot.telemetry,
+                "aiva_chief",
+                "พร้อมสั่งงานจาก OpenCode Desktop"
+              );
+  // Banner: red if ANY role errored; grey ONLY when all 3 are offline (a working sibling proves the server is reachable)
+  const aivaConnState: "online" | "offline" | "error" =
+    aivaBuilderConnState === "error" ||
+    aivaQaConnState === "error" ||
+    aivaCriticConnState === "error"
+      ? "error"
+      : aivaBuilderConnState === "offline" &&
+          aivaQaConnState === "offline" &&
+          aivaCriticConnState === "offline"
+        ? "offline"
+        : "online";
+  const erroredHb =
+    aivaHb.status === "error"
+      ? aivaHb
+      : qaHb.status === "error"
+        ? qaHb
+        : criticHb.status === "error"
+          ? criticHb
+          : null;
+  const aivaErrorReason =
+    aivaConnState === "error"
+      ? erroredHb?.metrics.last_error ??
+        "AIVA connection failed (ECONNRESET / Timeout)"
+      : aivaConnState === "offline"
+        ? aivaHb.metrics.last_error ??
+          "AIVA ออฟไลน์ — ไม่สามารถติดต่อเซิร์ฟเวอร์ได้"
+        : null;
+  const aivaFallbackSolo = aivaHb.metrics.fallback_mode === "antigravity_solo";
+  const aivaServerUrl = aivaHb.metrics.server_url ?? null;
+
+  // ── Specialist Guest Bot (2.4a): newest running bot_id task → active guest;
+  //    else newest bot_id task started within 5 minutes → idle guest on standby ──
+  const botTasks = snapshot.tasks.filter(
+    (t) => typeof t.bot_id === "string" && t.bot_id.length > 0
+  );
+  const byStartedDesc = (a: AgentTask, b: AgentTask) =>
+    (Date.parse(b.started_at) || 0) - (Date.parse(a.started_at) || 0);
+  const runningBotTask =
+    botTasks.filter((t) => t.status === "running").sort(byStartedDesc)[0] ?? null;
+  const recentBotTask =
+    runningBotTask ??
+    botTasks
+      .filter((t) => isWithinTtl(t.started_at, snapshot.serverTime, CUSTOM_BOT_RECENT_TTL_MS))
+      .sort(byStartedDesc)[0] ??
+    null;
+  const activeCustomBot = recentBotTask
+    ? {
+        slug: recentBotTask.bot_id as string,
+        active: Boolean(runningBotTask),
+        color: "#10b981",
+      }
+    : null;
+
+  // ── Multi-Team Roster (D.2a): merged custom bots + active/recent dispatched bot_id tasks ──
+  const mergedBotInputs: RosterBotInput[] = [];
+  const seenRosterSlugs = new Set<string>();
+  for (const b of customBotsInput) {
+    if (
+      typeof b?.slug === "string" &&
+      b.slug.trim().length > 0 &&
+      !seenRosterSlugs.has(b.slug)
+    ) {
+      seenRosterSlugs.add(b.slug);
+      mergedBotInputs.push(b);
+    }
+  }
+  for (const t of botTasks) {
+    const slug = t.bot_id as string;
+    if (seenRosterSlugs.has(slug)) continue;
+    if (
+      t.status === "running" ||
+      t.status === "awaiting_approval" ||
+      isWithinTtl(t.started_at, snapshot.serverTime, CUSTOM_BOT_RECENT_TTL_MS)
+    ) {
+      seenRosterSlugs.add(slug);
+      mergedBotInputs.push({ slug });
+    }
+  }
+  const rosterBots: RosterBotVisual[] = mergedBotInputs.slice(0, 24).map((b) => {
+    const meta = resolveRosterTeamMeta(b);
+    const slug = b.slug;
+    const tasksForBot = botTasks.filter((t) => t.bot_id === slug).sort(byStartedDesc);
+    let status: RosterBotVisual["status"] = "idle";
+    let speechSource: AgentTask | null = null;
+    const activeTask = tasksForBot.find(
+      (t) => t.status === "running" || t.status === "awaiting_approval"
+    );
+    if (activeTask) {
+      status = "working";
+      speechSource = activeTask;
+    } else {
+      const newest = tasksForBot[0] ?? null;
+      const newestEnd = newest ? (newest.finished_at ?? newest.started_at) : null;
+      if (
+        newest &&
+        newestEnd &&
+        (newest.status === "failed" || newest.status === "rejected") &&
+        isWithinTtl(newestEnd, snapshot.serverTime, 60_000)
+      ) {
+        status = "error";
+        speechSource = newest;
+      } else if (
+        newest &&
+        newestEnd &&
+        newest.status === "completed" &&
+        isWithinTtl(newestEnd, snapshot.serverTime, 30_000)
+      ) {
+        status = "completed";
+        speechSource = newest;
+      }
+    }
+    return {
+      slug,
+      name: (b.name ?? "").trim() || slug,
+      team: meta.team,
+      teamLabel: meta.teamLabel,
+      color: meta.color,
+      hat: meta.hat,
+      localOnly: Boolean(b.local_only ?? b.localOnly),
+      status,
+      speech:
+        status !== "idle" && speechSource ? speechSource.title.slice(0, 72) : null,
+    };
+  });
+
+  if (activeCustomBot) {
+    const match = rosterBots.find((r) => r.slug === activeCustomBot.slug);
+    activeCustomBot.color = match?.color ?? "#10b981";
+  }
+
+  // ── Cross-Team Delivery (D.2a): marketing/office bot receives handoff from engineering ──
+  let crossTeamDelivery: CrossTeamDeliveryState | null = null;
+  const deliveryTask =
+    botTasks
+      .filter(
+        (t) =>
+          t.status === "running" ||
+          isWithinTtl(t.started_at, snapshot.serverTime, 20_000)
+      )
+      .sort(byStartedDesc)[0] ?? null;
+  if (deliveryTask) {
+    const deliverySlug = deliveryTask.bot_id as string;
+    const target =
+      rosterBots.find((r) => r.slug === deliverySlug) ??
+      resolveRosterTeamMeta({ slug: deliverySlug });
+    if (
+      target.team === "marketing" ||
+      target.team === "office" ||
+      /ใบส่งมอบงานข้ามทีม|Cross-Team Handoff/i.test(deliveryTask.title)
+    ) {
+      const fromTeam: RosterTeamId =
+        /builder|qa|พัฒนาเสร็จ|engineering/i.test(deliveryTask.title) ||
+        aivaWorking ||
+        qaWorking
+          ? "engineering"
+          : "command";
+      if (fromTeam !== target.team) {
+        crossTeamDelivery = {
+          active: true,
+          fromTeam,
+          toTeam: target.team,
+          targetSlug: deliverySlug,
+          label: "Handoff => @" + deliverySlug,
+          color: target.color,
+        };
+      }
+    }
+  }
+
+  return {
+    mode,
+    antigravityAtCenter,
+    antigravityAction:
+      agWorking ||
+      chiefAvatarRole === "aiva_chief" ||
+      mode === "antigravity_solo" ||
+      mode === "aiva_chief_active" ||
+      (mode === "both_working" && antigravityAtCenter)
+        ? mapToolToAction(agTool ?? "plan")
+        : "idle",
+    antigravityTool: agTool,
+    antigravitySpeech: latestSpeechFor(
+      snapshot.telemetry,
+      "antigravity",
+      "พร้อมวางแผนหรือลงมือสร้างเองที่แท่นกลาง"
+    ),
+    antigravityStatus: agHb.status,
+    aivaActive,
+    aivaAction: aivaActive ? mapToolToAction(aivaTool ?? "script") : "idle",
+    aivaTool: aivaTool,
+    aivaSpeech:
+      aivaFallbackSolo
+        ? "⚡ Antigravity Solo Mode เปิดใช้งานอยู่ (AIVA ออฟไลน์)"
+        : aivaBuilderConnState === "error"
+          ? aivaHb.metrics.last_error ??
+            "AIVA connection failed (ECONNRESET / Timeout)"
+          : aivaBuilderConnState === "offline"
+            ? aivaHb.metrics.last_error ??
+              "AIVA ออฟไลน์ — ไม่สามารถติดต่อเซิร์ฟเวอร์ได้"
+            : latestSpeechFor(
+                snapshot.telemetry,
+                "aiva",
+                "Standby — พร้อมรับงานประกอบหนักจากสายพาน"
+              ),
+    aivaStatus: aivaHb.status,
+    aivaConnState,
+    aivaBuilderConnState,
+    aivaQaConnState,
+    aivaCriticConnState,
+    aivaErrorReason,
+    aivaFallbackSolo,
+    aivaServerUrl,
+    aivaQaActive,
+    aivaQaTool: qaTool,
+    aivaQaSpeech:
+      aivaQaConnState === "error"
+        ? qaHb.metrics.last_error ??
+          "AIVA QA connection failed (ECONNRESET / Timeout)"
+        : aivaQaConnState === "offline"
+          ? "AIVA QA ออฟไลน์ (ใช้เซิร์ฟเวอร์เดียวกับ AIVA)"
+          : latestSpeechFor(
+              snapshot.telemetry,
+              "aiva_qa",
+              "Standby — พร้อมตรวจรับ & รัน Test (Read-Only)"
+            ),
+    aivaQaStatus: qaHb.status,
+    aivaCriticActive,
+    aivaCriticTool: criticTool,
+    aivaCriticSpeech:
+      aivaCriticConnState === "error"
+        ? criticHb.metrics.last_error ??
+          "AIVA Critic connection failed (ECONNRESET / Timeout)"
+        : aivaCriticConnState === "offline"
+          ? "AIVA Critic ออฟไลน์ (ใช้เซิร์ฟเวอร์เดียวกับ AIVA)"
+          : latestSpeechFor(
+              snapshot.telemetry,
+              "aiva_critic",
+              "Standby — พร้อมให้มุมมองที่สอง (2nd Opinion) ที่โซน A"
+            ),
+    aivaCriticStatus: criticHb.status,
+    aivaChiefActive,
+    aivaChiefStatus,
+    aivaChiefConnState,
+    aivaChiefProject,
+    aivaChiefActivity,
+    aivaChiefPrivate,
+    aivaChiefAwaitingInput,
+    aivaChiefSpeech,
+    chiefAvatarRole,
+    dualPmActive,
+    activeProject,
+    activeProjectPrivate,
+    activeActivityLabel,
+    handoffActive,
+    alertSeverity,
+    alertRuleLabel,
+    machineEnergy,
+    hostRamPct: aivaHb.metrics.ram_used_pct ?? agHb.metrics.ram_used_pct ?? null,
+    aivaPid: aivaHb.metrics.active_pid ?? null,
+    activeCustomBot,
+    rosterBots,
+    crossTeamDelivery,
+  };
+}
+
+// ── Mission summary (shared by MissionStatusBar, Waterfall, Gate & Console) ──
+
+export type MissionOverallStatus =
+  | "awaiting_approval"
+  | "in_progress"
+  | "failed"
+  | "completed"
+  | "idle";
+
+export interface MissionSummaryActor {
+  agent: AgentName;
+  label: string;
+  processTag: string;
+  summary: string;
+  projectName?: string | null;
+  isPrivate?: boolean;
+}
+
+export interface MissionSummary {
+  overallStatus: MissionOverallStatus;
+  overallLabel: string;
+  currentProcessLabel: string;
+  activeActors: MissionSummaryActor[];
+  steps: MissionStep[];
+  stepsDone: number;
+  stepsTotal: number;
+  activeStepTitle: string | null;
+  missionFocus: string | null;
+  activeProject: string | null;
+  activeProjectPrivate: boolean;
+  activeActivityLabel: string | null;
+}
+
+export const ROLE_LABELS: Record<AgentName, string> = {
+  antigravity: "ANTIGRAVITY",
+  aiva: "AIVA BUILDER",
+  aiva_chief: "AIVA CHIEF",
+  aiva_qa: "AIVA QA",
+  aiva_critic: "AIVA CRITIC",
+};
+
+export const ROLE_BADGE_CLASS: Record<AgentName, string> = {
+  antigravity: "border-sky-500/40 bg-sky-950/60 text-sky-300",
+  aiva: "border-violet-500/40 bg-violet-950/60 text-violet-300",
+  aiva_chief: "border-cyan-500/40 bg-cyan-950/60 text-amber-200",
+  aiva_qa: "border-emerald-500/40 bg-emerald-950/60 text-emerald-300",
+  aiva_critic: "border-fuchsia-500/40 bg-fuchsia-950/60 text-fuchsia-300",
+};
+
+export const PROCESS_TAG_CLASS: Record<string, string> = {
+  APPROVAL: "border-rose-500/50 bg-rose-950/60 text-rose-300",
+  BRAINSTORM: "border-fuchsia-500/40 bg-fuchsia-950/60 text-fuchsia-300",
+  "QA AUDIT": "border-emerald-500/40 bg-emerald-950/60 text-emerald-300",
+  BUILD: "border-violet-500/40 bg-violet-950/60 text-violet-300",
+  PLAN: "border-sky-500/40 bg-sky-950/60 text-sky-300",
+  DEPLOY: "border-amber-500/40 bg-amber-950/60 text-amber-300",
+  COMMAND: "border-cyan-500/40 bg-cyan-950/60 text-cyan-300",
+  FILE: "border-slate-500/40 bg-slate-800/60 text-slate-300",
+  NETWORK: "border-teal-500/40 bg-teal-950/60 text-teal-300",
+  "HANDOFF =>": "border-amber-500/50 bg-amber-950/60 text-amber-300",
+  DONE: "border-emerald-500/40 bg-emerald-950/60 text-emerald-300",
+  LOG: "border-slate-500/40 bg-slate-800/60 text-slate-400",
+  ERROR: "border-rose-500/50 bg-rose-950/60 text-rose-300",
+  INBOX: "border-cyan-500/40 bg-cyan-950/60 text-cyan-300",
+  THREAD: "border-sky-500/40 bg-sky-950/60 text-sky-300",
+  DRAFT: "border-amber-500/40 bg-amber-950/60 text-amber-300",
+  REPORT: "border-emerald-500/40 bg-emerald-950/60 text-emerald-300",
+  CHIEF: "border-cyan-400/50 bg-cyan-950/60 text-amber-200",
+  INPUT: "border-amber-500/60 bg-amber-950/70 text-amber-200",
+  OFFICE: "border-slate-400/40 bg-slate-800/60 text-slate-200",
+  DEV: "border-violet-500/40 bg-violet-950/60 text-violet-300",
+};
+
+export function processTagClass(tag: string): string {
+  return PROCESS_TAG_CLASS[tag] ?? PROCESS_TAG_CLASS.LOG;
+}
+
+// 24-hour local time for waterfall/terminal timestamps (raw UTC slices showed wrong local times)
+export function formatLocalTime(iso?: string | null): string {
+  if (!iso) return "--:--:--";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "--:--:--";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+// AIVA Chief (OpenCode Desktop) office-ops activities map to crisp metadata tags (whitelist-safe)
+const CHIEF_ACTIVITY_TAG_RULES: Array<[needle: string, tag: string]> = [
+  ["scanning inbox", "INBOX"],
+  ["reading thread", "THREAD"],
+  ["draft", "DRAFT"],
+  ["report", "REPORT"],
+  ["awaiting", "INPUT"],
+  ["browser", "NETWORK"],
+  ["test", "DEV"],
+  ["edit", "DEV"],
+  ["command", "DEV"],
+  ["build", "DEV"],
+  ["office", "OFFICE"],
+];
+
+export function chiefProcessTagForActivity(
+  activity: string | null | undefined
+): string {
+  const label = (activity ?? "").toLowerCase();
+  for (const [needle, tag] of CHIEF_ACTIVITY_TAG_RULES) {
+    if (label.includes(needle)) return tag;
+  }
+  return "CHIEF";
+}
+
+export function getProcessTagForTask(task: AgentTask): string {
+  if (task.status === "awaiting_approval") return "APPROVAL";
+  if (task.executor === "aiva_chief") return "CHIEF";
+  if (task.executor === "aiva_critic") return "BRAINSTORM";
+  if (task.executor === "aiva_qa") return "QA AUDIT";
+  switch (task.tool_category) {
+    case "script":
+    case "powershell":
+      return task.executor === "antigravity" ? "COMMAND" : "BUILD";
+    case "sql":
+    case "api":
+      return "COMMAND";
+    case "plan":
+      return "PLAN";
+    case "deploy":
+      return "DEPLOY";
+    case "network":
+      return "NETWORK";
+    case "file":
+      return "FILE";
+    default:
+      return "BUILD";
+  }
+}
+
+const MISSION_OVERALL_LABEL: Record<MissionOverallStatus, string> = {
+  awaiting_approval: "รออนุมัติ • APPROVAL",
+  in_progress: "กำลังทำงาน • IN PROGRESS",
+  completed: "เสร็จสมบูรณ์ • COMPLETED",
+  failed: "พบข้อผิดพลาด • FAILED",
+  idle: "พร้อมรับงาน • STANDBY",
+};
+
+const MISSION_FALLBACK_TAG: Record<AgentName, string> = {
+  antigravity: "PLAN",
+  aiva: "BUILD",
+  aiva_chief: "CHIEF",
+  aiva_qa: "QA AUDIT",
+  aiva_critic: "BRAINSTORM",
+};
+
+// "เสร็จสมบูรณ์" badge fades out 60s after the last task finished when no plan steps exist
+const MISSION_COMPLETED_TTL_MS = 60_000;
+
+export function deriveMissionSummary(
+  snapshot: HudSnapshot,
+  sceneState: WorkshopSceneState = deriveWorkshopState(snapshot)
+): MissionSummary {
+  const agMetrics = snapshot.heartbeats.antigravity?.metrics ?? {};
+  const steps = agMetrics.mission_steps ?? [];
+  const missionFocus = agMetrics.mission_focus ?? null;
+  const activeStepTitle =
+    steps.find((s) => s.status === "in_progress")?.title ?? null;
+  const stepsDone = steps.filter((s) => s.status === "done").length;
+  const stepsTotal = steps.length;
+
+  const anyActorWorking =
+    sceneState.aivaActive ||
+    sceneState.aivaChiefActive ||
+    sceneState.aivaQaActive ||
+    sceneState.aivaCriticActive ||
+    sceneState.antigravityAtCenter ||
+    sceneState.antigravityStatus === "working" ||
+    snapshot.tasks.some((t) => t.status === "running");
+
+  // Monitor-Only: a Chief awaiting desktop input never flips the mission into APPROVAL status
+  const hasAwaiting =
+    sceneState.mode === "alert" ||
+    snapshot.tasks.some(
+      (t) => t.status === "awaiting_approval" && t.executor !== "aiva_chief"
+    );
+
+  const lastCompleted = snapshot.tasks.reduce<AgentTask | null>(
+    (acc, t) =>
+      t.status === "completed" &&
+      t.finished_at &&
+      (!acc || Date.parse(t.finished_at) > Date.parse(acc.finished_at ?? ""))
+        ? t
+        : acc,
+    null
+  );
+
+  let overallStatus: MissionOverallStatus;
+  if (hasAwaiting) {
+    overallStatus = "awaiting_approval";
+  } else if (
+    anyActorWorking ||
+    steps.some((s) => s.status === "in_progress")
+  ) {
+    overallStatus = "in_progress";
+  } else if (steps.some((s) => s.status === "failed")) {
+    overallStatus = "failed";
+  } else if (
+    stepsTotal > 0 &&
+    steps.every((s) => s.status === "done" || s.status === "skipped")
+  ) {
+    overallStatus = "completed";
+  } else if (
+    stepsTotal === 0 &&
+    lastCompleted?.finished_at &&
+    isWithinTtl(lastCompleted.finished_at, snapshot.serverTime, MISSION_COMPLETED_TTL_MS)
+  ) {
+    overallStatus = "completed";
+  } else {
+    overallStatus = "idle";
+  }
+
+  const activeTaskOf = (agent: AgentName) =>
+    snapshot.tasks.find(
+      (t) =>
+        t.executor === agent &&
+        (t.status === "running" || t.status === "awaiting_approval")
+    ) ?? null;
+  const makeActor = (agent: AgentName, speech: string): MissionSummaryActor => {
+    const active = activeTaskOf(agent);
+    return {
+      agent,
+      label: ROLE_LABELS[agent],
+      processTag: active ? getProcessTagForTask(active) : MISSION_FALLBACK_TAG[agent],
+      summary: speech,
+    };
+  };
+  const activeActors: MissionSummaryActor[] = [];
+  if (sceneState.aivaChiefActive) {
+    activeActors.push({
+      agent: "aiva_chief",
+      label: ROLE_LABELS.aiva_chief,
+      processTag: chiefProcessTagForActivity(sceneState.aivaChiefActivity),
+      summary: sceneState.aivaChiefSpeech,
+      projectName: sceneState.aivaChiefProject,
+      isPrivate: sceneState.aivaChiefPrivate,
+    });
+  }
+  if (sceneState.aivaActive) activeActors.push(makeActor("aiva", sceneState.aivaSpeech));
+  if (sceneState.aivaQaActive)
+    activeActors.push(makeActor("aiva_qa", sceneState.aivaQaSpeech));
+  if (sceneState.aivaCriticActive)
+    activeActors.push(makeActor("aiva_critic", sceneState.aivaCriticSpeech));
+  if (
+    (sceneState.antigravityAtCenter && sceneState.chiefAvatarRole === "antigravity") ||
+    sceneState.antigravityStatus === "working"
+  )
+    activeActors.push(makeActor("antigravity", sceneState.antigravitySpeech));
+
+  // Chief telemetry speech is already fully qualified ("[office-ops] AIVA CHIEF • …") — no label prefix.
+  // With 2+ concurrent actors and no step/focus, join the top-2 summaries so Dual-PM
+  // work is never hidden behind a single actor's line.
+  // Stale-focus guard: when ONLY the Chief is working, Antigravity's mission_focus /
+  // step titles are leftovers from a previous run — never let them override the
+  // Chief's own "[project] AIVA CHIEF • …" summary.
+  const soloChiefOnly =
+    sceneState.aivaChiefActive &&
+    !sceneState.dualPmActive &&
+    !sceneState.aivaActive &&
+    !sceneState.aivaQaActive &&
+    !sceneState.aivaCriticActive &&
+    sceneState.antigravityStatus !== "working";
+  const formatActor = (a: MissionSummaryActor) =>
+    a.agent === "aiva_chief" ? a.summary : `${a.label} • ${a.summary}`;
+  const currentProcessLabel =
+    (!soloChiefOnly ? (activeStepTitle ?? missionFocus) : null) ??
+    (activeActors.length >= 2
+      ? activeActors.slice(0, 2).map(formatActor).join(" | ")
+      : activeActors.length === 1
+        ? formatActor(activeActors[0])
+        : MISSION_OVERALL_LABEL[overallStatus]);
+
+  return {
+    overallStatus,
+    overallLabel: MISSION_OVERALL_LABEL[overallStatus],
+    currentProcessLabel,
+    activeActors,
+    steps,
+    stepsDone,
+    stepsTotal,
+    activeStepTitle,
+    missionFocus,
+    activeProject: sceneState.activeProject,
+    activeProjectPrivate: sceneState.activeProjectPrivate,
+    activeActivityLabel: sceneState.activeActivityLabel,
+  };
+}

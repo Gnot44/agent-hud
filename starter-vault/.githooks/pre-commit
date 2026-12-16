@@ -1,0 +1,28 @@
+#!/bin/sh
+# pre-commit: block commits that contain obvious secret material.
+# Enable once with:  git config core.hooksPath .githooks
+set -e
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACM)
+if [ -z "$STAGED" ]; then
+    exit 0
+fi
+
+FAIL=0
+for f in $STAGED; do
+    [ -f "$f" ] || continue
+    case "$f" in
+        *.md|*.ps1|*.mjs|*.py|*.json|*.sh|*.txt|*.yml|*.yaml) ;;
+        *) continue ;;
+    esac
+    if grep -qE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}' "$f"; then
+        echo "pre-commit: BANNED SECRET PATTERN in $f"
+        FAIL=1
+    fi
+done
+
+if [ "$FAIL" -ne 0 ]; then
+    echo "Commit blocked: remove the secret-like content above, then retry."
+    exit 1
+fi
+exit 0

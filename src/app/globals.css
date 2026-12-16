@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+@keyframes orb-fly {
+  0% {
+    transform: translateX(-110px) scale(0.85);
+    opacity: 0.2;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(110px) scale(1.05);
+    opacity: 0.2;
+  }
+}
+
+@keyframes soft-pulse {
+  0%, 100% {
+    opacity: 0.7;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-orb-fly {
+  animation: orb-fly 1.4s ease-in-out infinite;
+}
+
+.animate-soft-pulse {
+  animation: soft-pulse 1.8s ease-in-out infinite;
+}
+
+/* ── Phase D D.3a: ☀️ Pastel Modern Office theme (dark theme 100% untouched) ── */
+/* Canvas & card surfaces — warm paper tones, deep slate ink (>= 4.5:1 WCAG AA) */
+main[data-hud-theme='pastel'],
+[data-hud-theme='pastel'].bg-\[\#080C14\] {
+  background-color: #F4EFE6 !important;
+  color: #1E293B !important;
+}
+
+[data-hud-theme='pastel'] .bg-\[\#0F1624\],
+[data-hud-theme='pastel'] .bg-\[\#0B101B\] {
+  background-color: #FFFDF9 !important;
+}
+
+[data-hud-theme='pastel'] [class*='bg-slate-950'] {
+  background-color: rgba(250, 246, 238, 0.94) !important;
+}
+
+[data-hud-theme='pastel'] [class*='bg-slate-900'] {
+  background-color: rgba(242, 236, 225, 0.92) !important;
+}
+
+[data-hud-theme='pastel'] [class*='bg-slate-800'] {
+  background-color: rgba(230, 222, 208, 0.92) !important;
+}
+
+[data-hud-theme='pastel'] [class*='border-slate-700'],
+[data-hud-theme='pastel'] [class*='border-slate-800'],
+[data-hud-theme='pastel'] [class*='border-slate-600'] {
+  border-color: #D8CEBE !important;
+}
+
+/* Neutral legible dark ink (replaces light-on-light text) */
+[data-hud-theme='pastel'] .text-slate-100,
+[data-hud-theme='pastel'] .text-slate-200 {
+  color: #1E293B !important;
+}
+
+[data-hud-theme='pastel'] .text-slate-300 {
+  color: #334155 !important;
+}
+
+[data-hud-theme='pastel'] .text-slate-400 {
+  color: #475569 !important;
+}
+
+[data-hud-theme='pastel'] .text-slate-500,
+[data-hud-theme='pastel'] .text-slate-600 {
+  color: #64748B !important;
+}
+
+/* Soft pastel semantic badge backgrounds + deep high-contrast semantic ink */
+[data-hud-theme='pastel'] [class*='bg-cyan-950'],
+[data-hud-theme='pastel'] [class*='bg-sky-950'] {
+  background-color: #E0F2FE !important;
+}
+
+[data-hud-theme='pastel'] [class*='text-cyan-100'],
+[data-hud-theme='pastel'] [class*='text-cyan-200'],
+[data-hud-theme='pastel'] [class*='text-cyan-300'],
+[data-hud-theme='pastel'] .text-cyan-400,
+[data-hud-theme='pastel'] [class*='text-sky-'] {
+  color: #0369A1 !important;
+}
+
+[data-hud-theme='pastel'] [class*='bg-emerald-950'],
+[data-hud-theme='pastel'] [class*='bg-teal-950'] {
+  background-color: #D1FAE5 !important;
+}
+
+[data-hud-theme='pastel'] [class*='text-emerald-200'],
+[data-hud-theme='pastel'] [class*='text-emerald-300'],
+[data-hud-theme='pastel'] .text-emerald-400,
+[data-hud-theme='pastel'] [class*='text-teal-'] {
+  color: #047857 !important;
+}
+
+[data-hud-theme='pastel'] [class*='bg-amber-950'] {
+  background-color: #FEF3C7 !important;
+}
+
+[data-hud-theme='pastel'] [class*='text-amber-200'],
+[data-hud-theme='pastel'] [class*='text-amber-300'],
+[data-hud-theme='pastel'] .text-amber-400 {
+  color: #B45309 !important;
+}
+
+[data-hud-theme='pastel'] [class*='bg-violet-950'],
+[data-hud-theme='pastel'] [class*='bg-fuchsia-950'] {
+  background-color: #EDE9FE !important;
+}
+
+[data-hud-theme='pastel'] [class*='text-violet-200'],
+[data-hud-theme='pastel'] [class*='text-violet-300'],
+[data-hud-theme='pastel'] .text-violet-400,
+[data-hud-theme='pastel'] [class*='text-fuchsia-'] {
+  color: #6D28D9 !important;
+}
+
+[data-hud-theme='pastel'] [class*='bg-rose-950'],
+[data-hud-theme='pastel'] [class*='bg-pink-950'] {
+  background-color: #FFE4E6 !important;
+}
+
+[data-hud-theme='pastel'] [class*='text-rose-200'],
+[data-hud-theme='pastel'] [class*='text-rose-300'],
+[data-hud-theme='pastel'] .text-rose-400,
+[data-hud-theme='pastel'] [class*='text-pink-200'] {
+  color: #BE123C !important;
+}
+
+/* Solid accent buttons MUST keep white text on saturated fills */
+[data-hud-theme='pastel'] .bg-cyan-600,
+[data-hud-theme='pastel'] .bg-amber-600,
+[data-hud-theme='pastel'] .bg-rose-600,
+[data-hud-theme='pastel'] .bg-emerald-600,
+[data-hud-theme='pastel'] .bg-cyan-700 {
+  color: #ffffff !important;
+}
+
+/* Children (count pills, badges) of solid accent buttons stay crisp white in Pastel mode */
+[data-hud-theme='pastel'] .bg-cyan-600 *,
+[data-hud-theme='pastel'] .bg-rose-600 *,
+[data-hud-theme='pastel'] .bg-emerald-600 * {
+  color: #ffffff !important;
+}

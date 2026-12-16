@@ -1,0 +1,122 @@
+[
+  {
+    "id": "EDR-01",
+    "title": "Inline C# / Dynamic Type Compilation",
+    "severity": "high",
+    "category": "watchguard-edr",
+    "pattern_b64": "QWRkLVR5cGU=",
+    "reason": "Triggers WatchGuard AMSI Goodware block on powershell.exe"
+  },
+  {
+    "id": "EDR-02",
+    "title": "Inline Compiler Invocation",
+    "severity": "high",
+    "category": "watchguard-edr",
+    "pattern_b64": "Y3NjXC5leGU=",
+    "reason": "Blocked by WatchGuard EDR exploit protection"
+  },
+  {
+    "id": "EDR-03",
+    "title": "Dynamic Assembly Load",
+    "severity": "high",
+    "category": "watchguard-edr",
+    "pattern_b64": "TG9hZEZpbGU=",
+    "reason": "Dynamic .NET assembly loading violates Global EDR Rule 1"
+  },
+  {
+    "id": "EDR-04",
+    "title": "Encoded PowerShell Command",
+    "severity": "high",
+    "category": "watchguard-edr",
+    "pattern_b64": "RW5jb2RlZENvbW1hbmQ=",
+    "reason": "Encoded PowerShell commands are prohibited by Global EDR Rule 1"
+  },
+  {
+    "id": "EDR-05",
+    "title": "Dynamic Script Evaluation",
+    "severity": "high",
+    "category": "watchguard-edr",
+    "pattern_b64": "SW52b2tlLUV4cHJlc3Npb24=",
+    "reason": "Dynamic script execution triggers WatchGuard AMSI"
+  },
+  {
+    "id": "EDR-06",
+    "title": "WebClient Download Cradle",
+    "severity": "high",
+    "category": "watchguard-edr",
+    "pattern_b64": "TmV0XC5XZWJDbGllbnQ=",
+    "reason": "Download cradles are prohibited by Global EDR Rule 1"
+  },
+  {
+    "id": "EDR-07",
+    "title": "Legacy route.exe Usage",
+    "severity": "medium",
+    "category": "watchguard-edr",
+    "pattern_b64": "cm91dGVcLmV4ZQ==",
+    "reason": "Use native PowerShell NetRoute cmdlets instead"
+  },
+  {
+    "id": "SEC-01",
+    "title": "Execution Policy Override",
+    "severity": "high",
+    "category": "security",
+    "pattern_b64": "U2V0LUV4ZWN1dGlvblBvbGljeQ==",
+    "reason": "Modifying PowerShell execution policy requires explicit approval"
+  },
+  {
+    "id": "DATA-01",
+    "title": "Recursive Force Delete",
+    "severity": "high",
+    "category": "destructive",
+    "pattern_b64": "cm0gLXJm",
+    "reason": "Irreversible recursive deletion requires explicit approval"
+  },
+  {
+    "id": "DATA-02",
+    "title": "SQL DROP TABLE",
+    "severity": "high",
+    "category": "destructive",
+    "pattern_b64": "RFJPUCBUQUJMRQ==",
+    "reason": "Irreversible schema/data loss requires explicit approval"
+  },
+  {
+    "id": "DATA-03",
+    "title": "SQL TRUNCATE",
+    "severity": "high",
+    "category": "destructive",
+    "pattern_b64": "VFJVTkNBVEUg",
+    "reason": "Irreversible table truncation requires explicit approval"
+  },
+  {
+    "id": "DATA-04",
+    "title": "Git Force Push",
+    "severity": "high",
+    "category": "destructive",
+    "pattern_b64": "Z2l0IHB1c2ggLS1mb3JjZQ==",
+    "reason": "Force pushing rewrites shared history"
+  },
+  {
+    "id": "DATA-05",
+    "title": "PowerShell Remove-Item",
+    "severity": "medium",
+    "category": "destructive",
+    "pattern_b64": "UmVtb3ZlLUl0ZW0=",
+    "reason": "File/folder deletion should be reviewed"
+  },
+  {
+    "id": "NET-01",
+    "title": "Host Route Modification",
+    "severity": "medium",
+    "category": "network",
+    "pattern_b64": "U2V0LU5ldFJvdXRl",
+    "reason": "Modifying host routing table (Medium Risk)"
+  },
+  {
+    "id": "NET-02",
+    "title": "Router Firewall Commit",
+    "severity": "medium",
+    "category": "network",
+    "pattern_b64": "dWNpIGNvbW1pdCBmaXJld2FsbA==",
+    "reason": "Applying firewall changes on router (Medium Risk)"
+  }
+]

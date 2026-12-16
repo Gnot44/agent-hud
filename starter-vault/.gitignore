@@ -1,0 +1,21 @@
+# Machine-local pointers & secrets — never commit
+.vault-path
+bin/.vault-path
+.env
+.env.*
+!.env.example
+*.local.json
+*.key
+*.pem
+*.p12
+*.pfx
+
+# OS / editor junk
+Thumbs.db
+desktop.ini
+.DS_Store
+.idea/
+.vscode/
+
+# Sync bookkeeping (optional — remove this line if you want to track it)
+.sync-manifest.json

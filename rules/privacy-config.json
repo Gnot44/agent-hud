@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "private_projects": ["office-ops"],
+  "private_path_keywords": ["outlook-inbox.mjs", "run-weekly-draft.mjs", "aiva-edge-profile"],
+  "redacted_placeholder": "[REDACTED: private project — metadata only]"
+}
