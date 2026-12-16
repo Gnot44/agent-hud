@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Agent HUD — Antigravity × AIVA Tactical Monitor",
+  title: "Orbit Studio — Multi-team AI workspace",
   description: "Low-RAM Local Real-Time Multi-Agent Observability & Global-Rule Guardrail HUD",
 };
 

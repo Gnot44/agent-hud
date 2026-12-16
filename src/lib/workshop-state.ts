@@ -774,12 +774,12 @@ export function deriveWorkshopState(
 // ── Phase F: Active Workers Bar derivation (pure, client-safe) ──
 
 export interface ActiveWorkerItem {
-  id: string; // e.g. "bot:marketing-strategist" or "role:antigravity"
+  id: string; // e.g. "bot:growth-campaign-strategist" or "role:antigravity"
   kind: "core" | "bot";
   role: AgentName; // underlying executor/agent for click-to-filter
   slug: string | null; // custom bot slug when kind === "bot"
   displayName: string; // e.g. "Marketing Strategist" or "ANTIGRAVITY"
-  subtitle: string; // e.g. "@marketing-strategist" or "IDE PM"
+  subtitle: string; // e.g. "@growth-campaign-strategist" or "IDE PM"
   team: RosterTeamId;
   teamBadge: string; // e.g. "🩷 Marketing"
   accentColor: string;

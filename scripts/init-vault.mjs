@@ -28,14 +28,26 @@ const STARTER_DIR = path.join(ROOT, "starter-vault");
 const DEFAULT_POINTER = path.join(os.homedir(), ".gemini", "bin", ".vault-path");
 
 function parseArgs(argv) {
-    const opts = { target: "", pointerPath: DEFAULT_POINTER, dry: false, skills: true, json: false };
+    const opts = {
+        target: "",
+        pointerPath: DEFAULT_POINTER,
+        explicitPointer: false,
+        dry: false,
+        force: false,
+        skills: true,
+        json: false,
+    };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === "--dry") opts.dry = true;
+        else if (a === "--force") opts.force = true;
         else if (a === "--json") opts.json = true;
         else if (a === "--no-skills") opts.skills = false;
         else if (a === "--target") opts.target = argv[++i] ?? "";
-        else if (a === "--pointer-path") opts.pointerPath = argv[++i] ?? DEFAULT_POINTER;
+        else if (a === "--pointer-path") {
+            opts.pointerPath = argv[++i] ?? DEFAULT_POINTER;
+            opts.explicitPointer = true;
+        }
     }
     return opts;
 }
@@ -83,27 +95,31 @@ function validateTarget(target) {
     return null;
 }
 
-function copyTree(src, dest, dry, counter) {
+function copyTree(src, dest, dry, counter, force = false) {
     if (!dry) fs.mkdirSync(dest, { recursive: true });
     for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
         if (entry.name === ".git" || entry.name === "node_modules") continue;
         const s = path.join(src, entry.name);
         const d = path.join(dest, entry.name);
-        if (entry.isDirectory()) copyTree(s, d, dry, counter);
+        if (entry.isDirectory()) copyTree(s, d, dry, counter, force);
         else if (entry.isFile()) {
+            if (!force && fs.existsSync(d)) {
+                counter.skipped = (counter.skipped || 0) + 1;
+                continue;
+            }
             counter.files += 1;
             if (!dry) fs.copyFileSync(s, d);
         }
     }
 }
 
-function copySkills(destRoot, dry, counter) {
+function copySkills(destRoot, dry, counter, force = false) {
     const skillsSrc = path.join(os.homedir(), ".agents", "skills");
     if (!fs.existsSync(skillsSrc)) return 0;
     let n = 0;
     for (const entry of fs.readdirSync(skillsSrc, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
-        copyTree(path.join(skillsSrc, entry.name), path.join(destRoot, "03-Shared-Skills", entry.name), dry, counter);
+        copyTree(path.join(skillsSrc, entry.name), path.join(destRoot, "03-Shared-Skills", entry.name), dry, counter, force);
         n += 1;
     }
     return n;
@@ -132,9 +148,27 @@ const invalid = validateTarget(target);
 if (invalid) fail(invalid, opts);
 if (!fs.existsSync(STARTER_DIR)) fail("starter-vault template not found at " + STARTER_DIR, opts);
 
-const counter = { files: 0 };
-copyTree(STARTER_DIR, target, opts.dry, counter);
-const skillsCopied = opts.skills ? copySkills(target, opts.dry, counter) : 0;
+if (!opts.force && !opts.explicitPointer && fs.existsSync(opts.pointerPath)) {
+    try {
+        const existingPtr = fs.readFileSync(opts.pointerPath, "utf-8").trim();
+        if (
+            existingPtr &&
+            path.resolve(existingPtr).toLowerCase() !== target.toLowerCase() &&
+            fs.existsSync(path.join(existingPtr, "01-Global-Rules", "GLOBAL-RULES.md"))
+        ) {
+            fail(
+                `refusing to overwrite active vault pointer (${existingPtr}) with ${target} (pass --force or --target "${existingPtr}")`,
+                opts
+            );
+        }
+    } catch {
+        // Unreadable pointer file: proceed cleanly
+    }
+}
+
+const counter = { files: 0, skipped: 0 };
+copyTree(STARTER_DIR, target, opts.dry, counter, opts.force);
+const skillsCopied = opts.skills ? copySkills(target, opts.dry, counter, opts.force) : 0;
 const gitResult = gitInit(target, opts.dry);
 
 if (!opts.dry) {
@@ -147,6 +181,7 @@ const result = {
     dry: opts.dry,
     vaultPath: target,
     filesCopied: counter.files,
+    filesSkipped: counter.skipped,
     skillsCopied,
     git: gitResult,
     pointerPath: opts.pointerPath,

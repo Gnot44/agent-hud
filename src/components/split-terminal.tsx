@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { AgentName, AgentTelemetry } from "@/lib/types";
 import { buildCrossTeamHandoffBrief } from "@/lib/handoff-brief";
+import { fetchBotsCached } from "@/lib/bots-client-cache";
 import {
   chiefProcessTagForActivity,
   formatLocalTime,
@@ -38,6 +39,12 @@ interface SplitTerminalProps {
 type LogTab = "feed" | "console";
 
 const WORKDIR_STORAGE_KEY = "agent_hud_dispatch_workdir";
+
+interface WorkspaceEntry {
+  name: string;
+  path: string;
+  isPrivate: boolean;
+}
 
 const FEED_EVENTS = new Set(["handoff", "dialogue", "rule_alert", "approval_req", "error"]);
 const BOOKKEEPING_NOISE = new Set(["update_steps", "update_focus", "manage_task", "send_message"]);
@@ -147,6 +154,9 @@ export function SplitTerminal({
   const [botChips, setBotChips] = useState<string[]>(["builder", "qa", "critic"]);
   const [preferredMarketingBot, setPreferredMarketingBot] = useState("marketing-strategist");
   const [workingDir, setWorkingDir] = useState("");
+  const [workspaces, setWorkspaces] = useState<WorkspaceEntry[]>([]);
+  const [botLocalOnly, setBotLocalOnly] = useState<Record<string, boolean>>({});
+  const [customPathMode, setCustomPathMode] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   // Phase F: persisted optional working dir for direct @bot dispatch
@@ -168,11 +178,52 @@ export function SplitTerminal({
     }
   };
 
+  // Task 2.2: Workspace Picker — discover safe workspaces once on mount and
+  // learn each bot's localOnly flag so private workspaces can be gated for
+  // cloud bots. Both fetches degrade gracefully to empty when offline.
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/workspaces")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: unknown) => {
+        if (cancelled || !data) return;
+        const list = (data as { workspaces?: unknown }).workspaces;
+        if (!Array.isArray(list)) return;
+        setWorkspaces(
+          list.filter(
+            (w): w is WorkspaceEntry =>
+              typeof w === "object" &&
+              w !== null &&
+              typeof (w as WorkspaceEntry).path === "string" &&
+              (w as WorkspaceEntry).path.length > 0
+          )
+        );
+      })
+      .catch(() => {});
+    fetchBotsCached()
+      .then((data) => {
+        if (cancelled) return;
+        const list = Array.isArray(data.bots) ? data.bots : [];
+        const map: Record<string, boolean> = {};
+        for (const b of list) {
+          if (typeof b !== "object" || b === null) continue;
+          const obj = b as { slug?: string; localOnly?: boolean; local_only?: boolean };
+          if (typeof obj.slug !== "string" || !obj.slug) continue;
+          const lo = obj.localOnly ?? obj.local_only;
+          if (typeof lo === "boolean") map[obj.slug] = lo;
+        }
+        setBotLocalOnly(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Fetch registered bots on mount AND whenever the roster changes (agent-hud:bots-updated)
   const loadBots = useCallback(() => {
     let cancelled = false;
-    fetch("/api/bots")
-      .then((res) => (res.ok ? res.json() : null))
+    fetchBotsCached()
       .then((data: unknown) => {
         if (cancelled || !data) return;
         const list = Array.isArray(data)
@@ -189,8 +240,9 @@ export function SplitTerminal({
           .filter((s): s is string => typeof s === "string" && s.length > 0);
         const merged = ["builder", "qa", "critic"];
         for (const s of slugs) if (!merged.includes(s)) merged.push(s);
-        // First registered bot whose resolved roster team is "marketing"
-        let preferred: string | null = null;
+        // Prefer "marketing-strategist" when registered in the roster; otherwise
+        // fall back to the first registered bot whose resolved team is "marketing".
+        const marketingSlugs: string[] = [];
         for (const b of list) {
           if (typeof b === "string") continue;
           const obj = b as {
@@ -210,10 +262,12 @@ export function SplitTerminal({
             skills: Array.isArray(obj.skills) ? (obj.skills as string[]) : undefined,
           });
           if (meta.team === "marketing") {
-            preferred = slug;
-            break;
+            marketingSlugs.push(slug);
           }
         }
+        const preferred = marketingSlugs.includes("marketing-strategist")
+          ? "marketing-strategist"
+          : (marketingSlugs[0] ?? null);
         const target = preferred ?? "marketing-strategist";
         if (!merged.includes(target)) merged.push(target);
         setBotChips(merged);
@@ -299,6 +353,29 @@ export function SplitTerminal({
       const m = prev.match(/^@([\w-]+)([\s\S]*)$/);
       return m ? `@${slug}${m[2]}` : prev;
     });
+  };
+
+  // Task 2.2: Workspace Picker — core roles (builder/qa/critic) run local AIVA
+  // by default; a custom bot with `localOnly === false` may not target private
+  // workspaces, so those options are disabled for cloud-bot dispatch targets.
+  const dispatchTargetIsCloudBot =
+    !["builder", "qa", "critic"].includes(dispatchTarget) &&
+    botLocalOnly[dispatchTarget] === false;
+
+  const selectedWorkspaceValue = useMemo(() => {
+    const wd = workingDir.trim();
+    if (!wd) return customPathMode ? "__custom__" : "";
+    const match = workspaces.find((w) => w.path.toLowerCase() === wd.toLowerCase());
+    return match ? match.path : "__custom__";
+  }, [workingDir, workspaces, customPathMode]);
+
+  const onWorkspaceSelect = (value: string) => {
+    if (value === "__custom__") {
+      setCustomPathMode(true);
+      return;
+    }
+    setCustomPathMode(false);
+    updateWorkingDir(value);
   };
 
   // 1-Click Cross-Team Handoff: turn a telemetry row into a Product Handoff Brief.
@@ -649,17 +726,54 @@ export function SplitTerminal({
             Send
           </button>
         </div>
-        {/* Phase F: compact optional working-dir override for direct @bot dispatch */}
+        {/* Task 2.2: Workspace Picker dropdown + validated custom path input */}
         <div className="mt-1 flex items-center gap-1.5">
           <FolderOpen className="h-3 w-3 shrink-0 text-slate-500" />
-          <input
-            name="quick-dispatch-workdir"
-            aria-label="Working Dir (ไม่บังคับ)"
-            value={workingDir}
-            onChange={(e) => updateWorkingDir(e.target.value)}
-            placeholder="📁 Working Dir (ไม่บังคับ — ใช้ไดเรกทอรีของบอท)"
-            className="min-w-0 flex-1 rounded-md border border-slate-800 bg-slate-950/70 px-2 py-0.5 font-mono text-[10px] text-slate-300 placeholder:text-slate-600 focus:border-cyan-500 focus:outline-none"
-          />
+          <select
+            aria-label="เลือกโฟลเดอร์โปรเจกต์ (Workspace)"
+            value={selectedWorkspaceValue}
+            onChange={(e) => onWorkspaceSelect(e.target.value)}
+            className="min-w-0 max-w-[55%] shrink-0 rounded-md border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 focus:border-cyan-500 focus:outline-none"
+          >
+            <option value="">📌 ใช้ไดเรกทอรีประจำตัวของบอท (ค่าเริ่มต้น)</option>
+            {workspaces.map((w) => {
+              const disabled = w.isPrivate && dispatchTargetIsCloudBot;
+              return (
+                <option
+                  key={w.path}
+                  value={w.path}
+                  disabled={disabled}
+                  title={disabled ? "โปรเจกต์ลับ — ใช้ได้เฉพาะบอท Local-Only" : undefined}
+                >
+                  {w.isPrivate ? "🔒" : "📁"} {w.name} ({w.path})
+                </option>
+              );
+            })}
+            <option value="__custom__">✏️ พิมพ์ Path โปรเจกต์เอง...</option>
+          </select>
+          {selectedWorkspaceValue === "__custom__" && (
+            <>
+              <input
+                name="quick-dispatch-workdir"
+                aria-label="Working Dir (ไม่บังคับ)"
+                value={workingDir}
+                onChange={(e) => updateWorkingDir(e.target.value)}
+                placeholder="✏️ พิมพ์ Path โปรเจกต์แบบเต็ม เช่น D:\workspace\my-project"
+                className="min-w-0 flex-1 rounded-md border border-slate-800 bg-slate-950/70 px-2 py-0.5 font-mono text-[10px] text-slate-300 placeholder:text-slate-600 focus:border-cyan-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomPathMode(false);
+                  updateWorkingDir("");
+                }}
+                title="ล้าง Working Dir"
+                className="shrink-0 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-slate-400 hover:border-rose-500/60 hover:text-rose-300"
+              >
+                ×
+              </button>
+            </>
+          )}
         </div>
         {dispatchStatus && (
           <div className="mt-1 truncate text-[10px] text-emerald-400">{dispatchStatus}</div>

@@ -5,7 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { getDb } from "./db";
 import { isPrivateTarget, redactTaskPayloadForDb } from "./privacy";
-import { resolveBotsRoot } from "./bots";
+import { resolveBotsRoot, scanForInjection } from "./bots";
+import { scanCommandText } from "./guardrail";
+import { isSafeWorkingDirectory } from "./workspaces";
+import { DEFAULT_LOCAL_MODEL, isLocalModelId } from "./models-catalog";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,48}$/;
 const MENTION_RE = /^@([a-z0-9][a-z0-9_-]{0,48})(?:\s+|$)/;
@@ -27,11 +30,12 @@ export interface BotFrontMatter {
   localOnly?: boolean;
   workingDir?: string;
   engineRole?: string;
+  model?: string;
 }
 
-/** Minimal YAML-ish frontmatter parser for <botsRoot>/<slug>/bot.md. */
+/** Minimal YAML-ish frontmatter parser for <botsRoot>/<slug>/bot.md (fail-closed localOnly=true when omitted). */
 export function parseBotFrontMatter(md: string): BotFrontMatter {
-  const out: BotFrontMatter = {};
+  const out: BotFrontMatter = { localOnly: true };
   const match = md.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) return out;
   for (const line of match[1].split(/\r?\n/)) {
@@ -39,11 +43,68 @@ export function parseBotFrontMatter(md: string): BotFrontMatter {
     if (!kv) continue;
     const key = kv[1].toLowerCase();
     const value = kv[2].trim().replace(/^["'](.*)["']$/, "$1").trim();
-    if (key === "local_only") out.localOnly = /^(true|yes|1)$/i.test(value);
+    if (key === "local_only") out.localOnly = !/^(false|no|0)$/i.test(value);
     else if (key === "working_dir") out.workingDir = value || undefined;
     else if (key === "engine_role") out.engineRole = value || undefined;
+    else if (key === "model") out.model = value || undefined;
   }
   return out;
+}
+
+export interface DispatchFailureOptions {
+  isPrivate: boolean;
+  botLocalOnly: boolean;
+  model?: string;
+  target: string;
+}
+
+export interface DispatchFailureClassification {
+  summary: string;
+  detail: string;
+}
+
+const OFFLINE_RE =
+  /ECONNREFUSED|ETIMEDOUT|ECONNRESET|unreachable|socket hang up|Unable to connect/i;
+const API_AUTH_RE =
+  /\b401\b|\b403\b|\b429\b|API key|api_key|Unauthorized|quota|insufficient|ProviderModelNotFound|model_not_found| authentication |billing/i;
+const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+
+/**
+ * Task 3.2 — pure failure classifier for the LIVE CONSOLE. Maps a dispatch
+ * exit code + output tail to a clear Thai diagnostic so the operator instantly
+ * knows whether the bot is offline (LAN/VPN), the model API key is missing /
+ * quota-exhausted, or a safety guardrail blocked the run. Privacy: `detail`
+ * is forced empty for private tasks (strict Metadata-Only); otherwise ANSI
+ * codes are stripped and the tail is capped at 1200 chars.
+ */
+export function classifyDispatchFailure(
+  code: number | null,
+  outputTail: string,
+  opts: DispatchFailureOptions
+): DispatchFailureClassification {
+  const tail = outputTail ?? "";
+  let summary: string;
+
+  if (code === 5 || /CLOUD-LEAK AIRLOCK/i.test(tail)) {
+    summary = `🛑 @${opts.target} ถูกบล็อกโดย [CLOUD-LEAK AIRLOCK] — ห้ามเรียกบอทนี้ผ่าน Cloud AI เด็ดขาด (ใช้ OpenCode Desktop หรือ Agent-HUD UI แทน)`;
+  } else if ((code === 2 && /LOCAL-ONLY GUARD/i.test(tail)) || /LOCAL-ONLY GUARD/i.test(tail)) {
+    summary = `🔒 @${opts.target} ถูกบล็อกโดย [LOCAL-ONLY GUARD] — บอทนี้ล็อก LOCAL-ONLY ใช้ได้เฉพาะโมเดลในเครื่อง (aiva/*, vllm/*, ollama/*, local/*)`;
+  } else if (OFFLINE_RE.test(tail)) {
+    summary =
+      opts.botLocalOnly || opts.isPrivate
+        ? `🔌 @${opts.target} ไม่สามารถเชื่อมต่อ Local AIVA ได้ (บอทนี้ล็อก 🔒 LOCAL-ONLY เพื่อปกป้องข้อมูลลับ — กรุณาเชื่อมต่อเครือข่ายภายใน/VPN)`
+        : `🔌 @${opts.target} ไม่สามารถเชื่อมต่อ Local AIVA ได้ — กรุณาต่อเครือข่ายภายใน/VPN หรือสลับโมเดลของบอทในหน้า Team & Bots ไปใช้ Cloud AI ที่เชื่อม API Key แล้ว`;
+  } else if (API_AUTH_RE.test(tail)) {
+    summary = `🔑 @${opts.target} เรียกใช้ API ของโมเดลไม่สำเร็จ (ยังไม่ได้ตั้งค่า API Key / คีย์ไม่ถูกต้อง / โควตาเต็ม) — ตรวจสอบคีย์ใน OpenCode หรือสลับไปใช้โมเดลที่ขึ้นสถานะ 🟢 พร้อมใช้`;
+  } else {
+    summary = `🔔 @${opts.target} ทำงานไม่สำเร็จ (exit code ${code ?? "error"}) — เปิดแท็บ >_ ดู Log จริง เพื่อดูรายละเอียด`;
+  }
+
+  // Privacy Rule: NEVER persist raw output for private tasks (Metadata-Only).
+  const detail = opts.isPrivate
+    ? ""
+    : tail.replace(ANSI_RE, "").slice(0, 1200);
+  return { summary, detail };
 }
 
 /**
@@ -90,6 +151,7 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   let botId: string | null = null;
   let botLocalOnly = false;
   let botWorkingDir: string | undefined;
+  let botModel: string | undefined;
 
   if (target === "builder" || target === "aiva") {
     executor = "aiva";
@@ -117,6 +179,7 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
     const fm = parseBotFrontMatter(md);
     botLocalOnly = fm.localOnly === true;
     botWorkingDir = fm.workingDir || undefined;
+    botModel = fm.model || undefined;
     const engineRole = (fm.engineRole ?? "").trim().toLowerCase();
     executor =
       engineRole === "qa"
@@ -135,6 +198,57 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
     (typeof body.working_dir === "string" && body.working_dir.trim()) ||
     botWorkingDir ||
     process.cwd();
+
+  // Task 2.3 (X-5 / PM-2): validate an explicit working_dir override.
+  if (typeof body.working_dir === "string" && body.working_dir.trim() !== "") {
+    const safe = isSafeWorkingDirectory(body.working_dir);
+    if (!safe.ok) {
+      return {
+        status: 400,
+        payload: { error: "unsafe_working_dir", reason: safe.reason },
+      };
+    }
+    if (!fs.existsSync(safe.normalized)) {
+      return {
+        status: 400,
+        payload: { error: "unsafe_working_dir", reason: "directory_not_found" },
+      };
+    }
+  }
+
+  // Task 2.3 (X-2): a non-local-only (cloud) bot may never target a private
+  // workspace — its cloud model would leak confidential context. Check both
+  // agent_role_configs['bot:<slug>'] and bot.md frontmatter model.
+  const db = getDb();
+  const configuredBotModel = botId
+    ? ((
+        db
+          .prepare(`SELECT model FROM agent_role_configs WHERE role_key = ?`)
+          .get(`bot:${botId}`) as { model?: string } | undefined
+      )?.model ?? botModel)
+    : botModel;
+  if (
+    botId &&
+    botLocalOnly === false &&
+    isPrivateTarget(workDir, cleanPrompt).isPrivate &&
+    !isLocalModelId(configuredBotModel || DEFAULT_LOCAL_MODEL)
+  ) {
+    return {
+      status: 400,
+      payload: { error: "cloud_bot_cannot_target_private_workspace" },
+    };
+  }
+
+  // Task 2.3 (X-5): scan the prompt for injection / high-risk patterns before
+  // any task row is persisted; the scan result also drives -SkipHudGuardrail.
+  const injectionReasons = scanForInjection(cleanPrompt);
+  if (injectionReasons.length > 0) {
+    return {
+      status: 400,
+      payload: { error: "unsafe_prompt", reasons: injectionReasons },
+    };
+  }
+  const scan = scanCommandText(cleanPrompt);
 
   // Privacy choke point: local-only bots force redaction; otherwise delegate
   // to the metadata-only privacy engine (path + prompt token scan).
@@ -159,13 +273,21 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   const dryRun = body.dry_run === true;
   // Shared singleton: never close() — other routes (and the finalize closure)
   // keep using the same connection; AGENT_HUD_DB is honored by getDb().
-  const db = getDb();
   try {
     db.prepare(
       `INSERT INTO agent_tasks
          (id, title, executor, tool_category, command_payload, status, risk_level, matched_rules, bot_id)
-       VALUES (?, ?, ?, 'powershell', ?, ?, 'low', '[]', ?)`
-    ).run(taskId, storedTitle, executor, storedPayload, dryRun ? "completed" : "running", botId);
+       VALUES (?, ?, ?, 'powershell', ?, ?, ?, ?, ?)`
+    ).run(
+      taskId,
+      storedTitle,
+      executor,
+      storedPayload,
+      dryRun ? "completed" : "running",
+      scan.risk_level,
+      JSON.stringify(scan.matched_rules),
+      botId
+    );
 
     const speechSummary = isPriv
       ? `[redacted] handoff to ${executor}`
@@ -202,6 +324,11 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   // Spawn invoke-aiva.ps1 with the clean prompt delivered over stdin.
   // `-CallerSource LocalHud` lets the script's [CLOUD-LEAK AIRLOCK] trust this
   // 127.0.0.1 HUD spawn while still blocking Cloud AI IDE ancestor processes.
+  // Task 3.1: always forward the ACTIVE HUD URL so the wrapper's snapshot /
+  // score / guardrail callbacks hit the real port (3000 / 3200 / 19300).
+  const hudUrl =
+    process.env.AGENT_HUD_URL ||
+    `http://127.0.0.1:${process.env.HUD_PORT || "3000"}`;
   const args = [
     "-NoProfile",
     "-ExecutionPolicy",
@@ -212,9 +339,16 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
     "LocalHud",
     "-WorkingDirectory",
     workDir,
+    "-HudUrl",
+    hudUrl,
+    "-HudTaskId",
+    taskId,
   ];
   if (botId) args.push("-Bot", botId);
   else if (roleArg) args.push("-Role", roleArg);
+  // Task 3.1: executeDispatch already ran scanCommandText — skip the wrapper's
+  // redundant guardrail round-trip when the prompt scanned low-risk.
+  if (scan.risk_level === "low") args.push("-SkipHudGuardrail");
   args.push("-TaskPromptStdin");
 
   const startedAt = Date.now();
@@ -236,20 +370,54 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
     if (finalized) return;
     finalized = true;
     try {
-      db.prepare(
-        "UPDATE agent_tasks SET status = ?, finished_at = ?, duration_ms = ? WHERE id = ?"
-      ).run(
-        code === 0 ? "completed" : "failed",
-        new Date().toISOString(),
-        Date.now() - startedAt,
-        taskId
-      );
-      db.prepare(
-        `INSERT INTO agent_heartbeats (agent_name, status, current_task_id, last_seen_at)
-         VALUES (?, 'idle', NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-         ON CONFLICT(agent_name) DO UPDATE
-           SET status = 'idle', current_task_id = NULL, last_seen_at = excluded.last_seen_at`
-      ).run(executor);
+      // Task 3.2: never overwrite a user-initiated killed/rejected status —
+      // Force Kill / Deny must win over the process exit code.
+      const current = db
+        .prepare(`SELECT status FROM agent_tasks WHERE id = ?`)
+        .get(taskId) as { status?: string } | undefined;
+      const terminalUserAction =
+        current?.status === "killed" || current?.status === "rejected";
+      if (!terminalUserAction) {
+        db.prepare(
+          "UPDATE agent_tasks SET status = ?, finished_at = ?, duration_ms = ? WHERE id = ?"
+        ).run(
+          code === 0 ? "completed" : "failed",
+          new Date().toISOString(),
+          Date.now() - startedAt,
+          taskId
+        );
+        db.prepare(
+          `INSERT INTO agent_heartbeats (agent_name, status, current_task_id, last_seen_at)
+           VALUES (?, 'idle', NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+           ON CONFLICT(agent_name) DO UPDATE
+             SET status = 'idle', current_task_id = NULL, last_seen_at = excluded.last_seen_at`
+        ).run(executor);
+      }
+      // Task 3.2: surface the failure reason in the LIVE CONSOLE so the
+      // operator instantly sees why the bot failed (offline / API key / etc).
+      if (code !== 0 && !terminalUserAction) {
+        const failure = classifyDispatchFailure(code, outputTail, {
+          isPrivate: isPriv,
+          botLocalOnly,
+          model: botModel,
+          target: botId ?? target,
+        });
+        db.prepare(
+          `INSERT INTO agent_telemetry
+             (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload)
+           VALUES (?, ?, 'user', 'error', ?, ?)`
+        ).run(
+          taskId,
+          executor,
+          failure.summary,
+          JSON.stringify({
+            bot_id: botId,
+            is_private: isPriv,
+            exit_code: code,
+            ...(failure.detail ? { stderr: failure.detail } : {}),
+          })
+        );
+      }
     } catch (err) {
       console.error("[dispatch] failed to finalize task", taskId, err);
     }

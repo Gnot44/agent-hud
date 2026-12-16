@@ -17,8 +17,18 @@ type FileAction = "added" | "modified" | "deleted";
 interface SnapshotFileInput {
   path?: unknown;
   action?: unknown;
+  kind?: unknown;
   before?: unknown;
   after?: unknown;
+  after_sha256?: unknown;
+  before_sha256?: unknown;
+}
+
+interface RawBackupEntry {
+  sha256?: unknown;
+  base64?: unknown;
+  encoding?: unknown;
+  content?: unknown;
 }
 
 function isSensitivePath(p: string): boolean {
@@ -118,8 +128,15 @@ export async function POST(req: NextRequest) {
     project_name?: string;
     project_dir?: string;
     files?: unknown;
+    files_json?: unknown;
+    backups_json?: unknown;
+    file_count?: unknown;
+    lines_added?: unknown;
+    lines_deleted?: unknown;
+    undoable?: unknown;
+    undo_reason?: unknown;
     diff_preview?: string;
-    is_private?: boolean;
+    is_private?: boolean | number | string;
   };
   try {
     body = (await req.json()) as typeof body;
@@ -141,9 +158,84 @@ export async function POST(req: NextRequest) {
   const botId = typeof body.bot_id === "string" && body.bot_id.trim() ? body.bot_id.trim().slice(0, 120) : null;
   const taskId = typeof body.task_id === "string" && body.task_id.trim() ? body.task_id.trim().slice(0, 64) : null;
 
-  const joinedFiles = files.map((f) => f.path).join(" ");
+  // Dual-contract support: accept PowerShell Send-TurnSnapshot { files_json, backups_json }
+  // when `body.files` was not provided.
+  let psEntries: Array<{
+    path: string;
+    action: FileAction;
+    after_sha256: string;
+    before_sha256?: string;
+  }> = [];
+  let psBackups: Record<string, { encoding: "base64" | "utf8"; content: string }> = {};
+  const usingPsContract =
+    files.length === 0 && body.files_json !== undefined;
+  if (usingPsContract) {
+    let rawFilesList: unknown = body.files_json;
+    if (typeof rawFilesList === "string") {
+      try {
+        const parsed = JSON.parse(rawFilesList);
+        rawFilesList = Array.isArray(parsed) ? parsed : [parsed];
+      } catch {
+        rawFilesList = [];
+      }
+    }
+    if (Array.isArray(rawFilesList)) {
+      for (const item of rawFilesList as SnapshotFileInput[]) {
+        if (!item || typeof item !== "object") continue;
+        const p = typeof item.path === "string" ? item.path : "";
+        const actRaw =
+          typeof item.action === "string"
+            ? item.action
+            : typeof item.kind === "string"
+              ? item.kind
+              : "";
+        if (!p || isUnsafePath(p) || isSensitivePath(p)) continue;
+        if (actRaw !== "added" && actRaw !== "modified" && actRaw !== "deleted") continue;
+        psEntries.push({
+          path: p.replace(/\\/g, "/"),
+          action: actRaw,
+          after_sha256: typeof item.after_sha256 === "string" ? item.after_sha256 : "",
+          ...(typeof item.before_sha256 === "string"
+            ? { before_sha256: item.before_sha256 }
+            : {}),
+        });
+      }
+    }
+    let rawBackupsObj: unknown = body.backups_json;
+    if (typeof rawBackupsObj === "string") {
+      try {
+        rawBackupsObj = JSON.parse(rawBackupsObj);
+      } catch {
+        rawBackupsObj = {};
+      }
+    }
+    if (rawBackupsObj && typeof rawBackupsObj === "object" && !Array.isArray(rawBackupsObj)) {
+      for (const [rawKey, val] of Object.entries(rawBackupsObj as Record<string, RawBackupEntry>)) {
+        if (!rawKey || isUnsafePath(rawKey) || isSensitivePath(rawKey)) continue;
+        if (!val || typeof val !== "object") continue;
+        const normKey = rawKey.replace(/\\/g, "/");
+        if (typeof val.base64 === "string") {
+          psBackups[normKey] = { encoding: "base64", content: val.base64 };
+          if (rawKey !== normKey) {
+            psBackups[rawKey] = { encoding: "base64", content: val.base64 };
+          }
+        } else if (typeof val.content === "string") {
+          const enc = val.encoding === "base64" ? "base64" : "utf8";
+          psBackups[normKey] = { encoding: enc, content: val.content };
+        }
+      }
+    }
+  }
+
+  const joinedFiles = usingPsContract
+    ? psEntries.map((f) => f.path).join(" ")
+    : files.map((f) => f.path).join(" ");
   const privacy = isPrivateTarget(projectDir, `${joinedFiles} ${diffPreview}`);
-  const isPrivate = privacy.isPrivate || body.is_private === true;
+  const explicitPriv =
+    body.is_private === true ||
+    body.is_private === 1 ||
+    body.is_private === "1";
+  const isPrivate = privacy.isPrivate || explicitPriv;
 
   const id = `snap-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
   const createdAt = new Date().toISOString();
@@ -182,30 +274,49 @@ export async function POST(req: NextRequest) {
       ? body.project_name.trim().slice(0, 180)
       : null) ?? privacy.projectName ?? "unknown";
 
-  const filesJson = JSON.stringify(
-    files.map((f) => ({
-      path: f.path,
-      action: f.action,
-      after_sha256: sha256(f.after),
-      before_sha256: sha256(f.before),
-    }))
-  );
-  const backups: Record<string, { encoding: "utf8"; content: string }> = {};
-  for (const f of files) {
-    // Backup holds the PRE-turn state (before content); 'added' files restore by deletion
-    backups[f.path] = { encoding: "utf8", content: f.before };
+  const effectiveFileCount = usingPsContract ? psEntries.length : files.length;
+  const filesJson = usingPsContract
+    ? JSON.stringify(psEntries)
+    : JSON.stringify(
+        files.map((f) => ({
+          path: f.path,
+          action: f.action,
+          after_sha256: sha256(f.after),
+          before_sha256: sha256(f.before),
+        }))
+      );
+  let backupsJson: string;
+  if (usingPsContract) {
+    backupsJson = JSON.stringify(psBackups);
+  } else {
+    const backups: Record<string, { encoding: "utf8"; content: string }> = {};
+    for (const f of files) {
+      // Backup holds the PRE-turn state (before content); 'added' files restore by deletion
+      backups[f.path] = { encoding: "utf8", content: f.before };
+    }
+    backupsJson = JSON.stringify(backups);
   }
-  let backupsJson = JSON.stringify(backups);
-  let undoable = 1;
-  let undoReason = "";
-  if (Buffer.byteLength(backupsJson, "utf-8") > MAX_BACKUPS_BYTES) {
+  let undoable =
+    usingPsContract && (body.undoable === false || body.undoable === 0) ? 0 : 1;
+  let undoReason =
+    usingPsContract && typeof body.undo_reason === "string"
+      ? body.undo_reason.slice(0, 240)
+      : "";
+  if (effectiveFileCount === 0) {
+    undoable = 0;
+    undoReason = undoReason || "no_files_changed";
+  } else if (Buffer.byteLength(backupsJson, "utf-8") > MAX_BACKUPS_BYTES) {
     backupsJson = "{}";
     undoable = 0;
     undoReason = "backups exceed 512KB cap";
   }
 
-  const linesAdded = files.reduce((sum, f) => sum + (f.action === "deleted" ? 0 : countLines(f.after)), 0);
-  const linesDeleted = files.reduce((sum, f) => sum + (f.action === "added" ? 0 : countLines(f.before)), 0);
+  const linesAdded = usingPsContract
+    ? Math.max(0, Number(body.lines_added ?? 0) || 0)
+    : files.reduce((sum, f) => sum + (f.action === "deleted" ? 0 : countLines(f.after)), 0);
+  const linesDeleted = usingPsContract
+    ? Math.max(0, Number(body.lines_deleted ?? 0) || 0)
+    : files.reduce((sum, f) => sum + (f.action === "added" ? 0 : countLines(f.before)), 0);
 
   db.prepare(
     `INSERT INTO agent_turn_snapshots
@@ -220,7 +331,7 @@ export async function POST(req: NextRequest) {
     botId,
     projectName,
     projectDir,
-    files.length,
+    effectiveFileCount,
     linesAdded,
     linesDeleted,
     filesJson,
@@ -238,7 +349,7 @@ export async function POST(req: NextRequest) {
     is_private: false,
     undoable,
     undo_reason: undoReason,
-    file_count: files.length,
+    file_count: effectiveFileCount,
     lines_added: linesAdded,
     lines_deleted: linesDeleted,
   });

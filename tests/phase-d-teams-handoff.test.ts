@@ -73,7 +73,7 @@ describe('Phase D — Multi-Team Bot Metadata', () => {
 
   it('PRESET_BOTS includes the 3 new marketing presets', () => {
     const slugs = PRESET_BOTS.map((p) => p.slug);
-    expect(slugs).toContain('marketing-strategist');
+    expect(slugs).toContain('growth-campaign-strategist');
     expect(slugs).toContain('market-researcher');
     expect(slugs).toContain('content-creator');
   });

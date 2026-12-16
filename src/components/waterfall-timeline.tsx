@@ -14,6 +14,7 @@ import {
   Layers,
   Loader2,
   Lock,
+  RotateCcw,
   ShieldAlert,
   Terminal,
   Wrench,
@@ -263,6 +264,36 @@ export function WaterfallTimeline({ tasks, selectedAgent }: WaterfallTimelinePro
                       {task.duration_ms != null && (
                         <span className="font-mono text-slate-500">
                           {task.duration_ms}ms
+                        </span>
+                      )}
+                      {task.status === "failed" && task.bot_id && !isMetadataOnly && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rawCmd = (task.command_payload || task.title || "").trim();
+                            window.dispatchEvent(
+                              new CustomEvent("agent-hud:prefill-dispatch", {
+                                detail: {
+                                  target: task.bot_id,
+                                  prompt: rawCmd.startsWith("@")
+                                    ? rawCmd
+                                    : `@${task.bot_id} ${rawCmd}`,
+                                },
+                              })
+                            );
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.stopPropagation();
+                            }
+                          }}
+                          title="ส่งคำสั่งนี้กลับไปที่ช่อง Quick Dispatch เพื่อตรวจสอบ/สลับโมเดลแล้วลองใหม่"
+                          className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-amber-500/50 bg-amber-950/60 px-1.5 py-0.2 text-[9px] font-bold text-amber-200 hover:bg-amber-900/60"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          ลองใหม่
                         </span>
                       )}
                       {task.command_payload && (

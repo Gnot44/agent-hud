@@ -1,9 +1,10 @@
-# Agent Workshop 3D HUD
+# Orbit Studio (`agent-hud`)
 
-A local, low-RAM **3D mission-control dashboard** for multi-agent AI workshops.
+A local, low-RAM **multi-team AI workspace & live operations studio** (`📡 Monitor` + `🏢 Team & Bots`).
 It passively watches AI agent activity (transcripts, task logs, process state),
-enforces a pre-execution **guardrail gate**, and visualizes everything in a
-procedural 3D factory scene — no external 3D assets, no cloud dependency.
+enforces a pre-execution **guardrail gate & confidential `[CLOUD-LEAK AIRLOCK]`**,
+offers a safe 1-click **Workspace Picker Dropdown** and provider connection status (`🟢 / ⚠️`),
+and visualizes every department in a procedural 3D pastel office campus — no external 3D assets, no cloud dependency.
 
 Built with **Next.js 15 (App Router) + React 19 + vanilla Three.js + Node
 built-in `node:sqlite` (WAL)**.

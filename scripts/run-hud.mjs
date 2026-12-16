@@ -109,11 +109,17 @@ if (port !== requestedPort) {
 }
 console.log("==============================================================");
 
+const hudLocalUrl = `http://127.0.0.1:${port}`;
 const pyArgs = ["-3", path.join(rootDir, "collector", "aiva_monitor.py")];
 const collector = spawn("py", pyArgs, {
   cwd: rootDir,
   stdio: "inherit",
-  env: { ...process.env, PYTHONIOENCODING: "utf-8" },
+  env: {
+    ...process.env,
+    PYTHONIOENCODING: "utf-8",
+    HUD_PORT: String(port),
+    AGENT_HUD_URL: hudLocalUrl,
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -203,10 +209,13 @@ if (lanEnabled) {
   }
 }
 
-const webEnv = { ...process.env };
+const webEnv = {
+  ...process.env,
+  HUD_PORT: String(port),
+  AGENT_HUD_URL: hudLocalUrl,
+};
 if (lanEnabled) {
   webEnv.HUD_LAN_MODE = "1";
-  webEnv.HUD_PORT = String(port);
   webEnv.HUD_LAN_GATEWAY_SECRET = lanSecret;
 }
 

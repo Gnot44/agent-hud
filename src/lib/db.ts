@@ -3,6 +3,8 @@ import path from "node:path";
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { isPrivateTarget } from "./privacy";
+import { scanForInjection } from "./bots";
+import { scanCommandText } from "./guardrail";
 import type {
   AgentHeartbeat,
   AgentName,
@@ -111,6 +113,15 @@ export function upsertRoleConfig(roleKey: string, model: string, dbPath?: string
        model = excluded.model,
        updated_at = excluded.updated_at`
   ).run(roleKey, model, new Date().toISOString());
+}
+
+/**
+ * Task 3.4 (PM-5): remove a `bot:<slug>` (or role) model config so deleting a
+ * bot never leaves an orphan row behind in `GET /api/models`.
+ */
+export function deleteRoleConfig(roleKey: string, dbPath?: string): void {
+  const db = getDb(dbPath);
+  db.prepare(`DELETE FROM agent_role_configs WHERE role_key = ?`).run(roleKey);
 }
 
 function mapTaskRow(row: Record<string, unknown>): AgentTask {
@@ -275,6 +286,8 @@ export function applyTaskAction(
   let finishedAt: string | null = existing.finished_at
     ? String(existing.finished_at)
     : null;
+  let nextRisk: AgentTask["risk_level"] = existing.risk_level as AgentTask["risk_level"];
+  let nextMatchedRules: string = String(existing.matched_rules ?? "[]");
   let summary = "";
 
   if (action === "approve") {
@@ -283,11 +296,29 @@ export function applyTaskAction(
   } else if (action === "edit") {
     nextStatus = "running";
     if (!isPrivateTask && typeof editedPayload === "string" && editedPayload.trim().length > 0) {
+      // Task 2.3 (PM-2 / H-3): a user edit must NOT smuggle a high-risk
+      // WatchGuard EDR command past the guardrail. Re-scan the edited payload;
+      // on injection patterns or high-risk patterns keep the task in
+      // awaiting_approval and upgrade risk instead of auto-running.
+      const injectionReasons = scanForInjection(editedPayload);
+      const scan = scanCommandText(editedPayload);
       nextPayload = editedPayload;
+      if (injectionReasons.length > 0 || scan.risk_level === "high") {
+        nextStatus = "awaiting_approval";
+        nextRisk = "high";
+        nextMatchedRules = JSON.stringify(scan.matched_rules);
+        const ruleIds = scan.matched_rules.map((r) => r.id).join(", ");
+        summary = `rule_alert: user edit held for approval — ${
+          injectionReasons.join("; ") || ruleIds || "high-risk pattern"
+        }`;
+      } else {
+        summary = "User edited command payload and approved execution";
+      }
+    } else {
+      summary = isPrivateTask
+        ? "User approved metadata-only task (payload kept redacted)"
+        : "User edited command payload and approved execution";
     }
-    summary = isPrivateTask
-      ? "User approved metadata-only task (payload kept redacted)"
-      : "User edited command payload and approved execution";
   } else if (action === "reject") {
     nextStatus = "rejected";
     finishedAt = now;
@@ -304,9 +335,9 @@ export function applyTaskAction(
 
   db.prepare(
     `UPDATE agent_tasks
-     SET status = ?, command_payload = ?, finished_at = ?
+     SET status = ?, command_payload = ?, finished_at = ?, risk_level = ?, matched_rules = ?
      WHERE id = ?`
-  ).run(nextStatus, nextPayload, finishedAt, taskId);
+  ).run(nextStatus, nextPayload, finishedAt, nextRisk, nextMatchedRules, taskId);
 
   db.prepare(
     `INSERT INTO agent_telemetry (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload)

@@ -1,6 +1,13 @@
 ---
-name: security-auditor
+slug: security-auditor
+name: Security Auditor
 description: Generic security-auditor bot — reviews diffs, configs, and logs for secrets and risky patterns.
+engine_role: QA
+team: engineering
+hat: glasses
+color: "#2dd4bf"
+local_only: true
+memory_policy: zero_memory
 ---
 
 # Bot: Security Auditor

@@ -1294,6 +1294,56 @@ class TestPrivacyChokePoint(unittest.TestCase):
         self.assertEqual("running", statuses["oc-chief-stale"])
         self.assertEqual("failed", statuses["qa-dead"])
 
+    def test_sweep_preserves_alive_powershell_dispatch_wrapper_pid(self):
+        aged = (datetime.now(timezone.utc) - timedelta(minutes=10)).strftime(
+            "%Y-%m-%dT%H:%M:%S.000Z"
+        )
+        self._insert_task("dispatch-live-ps", "aiva", aged, pid=42424)
+        self._insert_task("dispatch-dead-ps", "aiva", aged, pid=52525)
+        swept = sweep_stale_running_tasks(
+            self.conn,
+            [],
+            pid_lookup_fn=lambda p: "powershell.exe" if p == 42424 else None,
+        )
+        self.assertEqual(1, swept)
+        statuses = dict(
+            self.conn.execute("SELECT id, status FROM agent_tasks").fetchall()
+        )
+        self.assertEqual("running", statuses["dispatch-live-ps"])
+        self.assertEqual("failed", statuses["dispatch-dead-ps"])
+
+    def test_kill_refusal_preserves_pid_while_powershell_wrapper_is_allowed(self):
+        from unittest.mock import patch
+        from collector.aiva_monitor import process_kill_requests, verify_and_kill_pid
+
+        # Non-allowed process (e.g. explorer.exe) is refused AND pid is preserved in DB
+        self.conn.execute(
+            "INSERT INTO agent_tasks (id, title, executor, tool_category, command_payload, status, risk_level, pid, started_at) "
+            "VALUES ('kill-refused-1', 'wrong pid', 'aiva', 'powershell', '', 'killed', 'low', 77777, '2026-12-16T00:00:00Z')"
+        )
+        self.conn.commit()
+        with patch(
+            "collector.aiva_monitor.verify_and_kill_pid",
+            return_value=(False, "refused: process mismatch (found 'explorer.exe')"),
+        ):
+            process_kill_requests(self.conn)
+        kept_pid = self.conn.execute(
+            "SELECT pid FROM agent_tasks WHERE id = 'kill-refused-1'"
+        ).fetchone()[0]
+        self.assertEqual(77777, kept_pid)
+
+        # Dispatched powershell.exe wrapper (unprotected) IS allowed to be killed
+        with patch("collector.aiva_monitor.subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stderr = ""
+            ok, msg = verify_and_kill_pid(
+                42424,
+                lookup_fn=lambda _p: "powershell.exe",
+                is_protected_fn=lambda _p: False,
+            )
+            self.assertTrue(ok)
+            self.assertIn("powershell.exe", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

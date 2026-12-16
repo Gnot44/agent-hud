@@ -11,7 +11,6 @@ import {
   type ActiveWorkerItem,
   type RosterBotInput,
   type TeamZoneId,
-  type WorkshopMode,
 } from "@/lib/workshop-state";
 import {
   createWorkshopScene,
@@ -19,13 +18,7 @@ import {
   type WorkshopSceneController,
 } from "@/lib/workshop-scene";
 import { getDepartmentTheme } from "@/lib/department-blueprints";
-
-const NOISE_TITLES = new Set([
-  "update_steps",
-  "update_focus",
-  "manage_task",
-  "send_message",
-]);
+import { fetchBotsCached } from "@/lib/bots-client-cache";
 
 interface Workshop3DStageProps {
   snapshot: HudSnapshot;
@@ -48,56 +41,6 @@ const CORE_ZONE_CORE_COUNTS: Record<string, number> = {
   marketing: 0,
 };
 
-const MODE_BADGE: Record<
-  WorkshopMode,
-  { label: string; dot: string; cls: string }
-> = {
-  antigravity_solo: {
-    label: "ANTIGRAVITY SOLO BUILD",
-    dot: "bg-cyan-400",
-    cls: "border-cyan-500/50 bg-cyan-950/75 text-cyan-200",
-  },
-  handoff: {
-    label: "CONVEYOR HANDOFF ➜ AIVA",
-    dot: "bg-amber-400",
-    cls: "border-amber-500/50 bg-amber-950/75 text-amber-200",
-  },
-  aiva_working: {
-    label: "AIVA BUILDER ACTIVE",
-    dot: "bg-amber-400",
-    cls: "border-amber-500/50 bg-amber-950/75 text-amber-200",
-  },
-  aiva_qa_auditing: {
-    label: "AIVA QA • QUALITY AUDIT",
-    dot: "bg-emerald-400",
-    cls: "border-emerald-500/50 bg-emerald-950/75 text-emerald-200",
-  },
-  aiva_chief_active: {
-    label: "AIVA CHIEF • OPENCODE",
-    dot: "bg-cyan-300",
-    cls: "border-cyan-400/60 bg-cyan-950/75 text-amber-200",
-  },
-  brainstorming: {
-    label: "BRAINSTORM • 2ND OPINION",
-    dot: "bg-violet-400",
-    cls: "border-violet-500/50 bg-violet-950/75 text-violet-200",
-  },
-  both_working: {
-    label: "CO-OP ASSEMBLY (TEAM ACTIVE)",
-    dot: "bg-emerald-400",
-    cls: "border-emerald-500/50 bg-emerald-950/75 text-emerald-200",
-  },
-  alert: {
-    label: "SAFETY SIREN • RULE ALERT",
-    dot: "bg-rose-500 animate-ping",
-    cls: "border-rose-500/70 bg-rose-950/85 text-rose-200",
-  },
-  idle: {
-    label: "WORKSHOP STANDBY",
-    dot: "bg-slate-400",
-    cls: "border-slate-700 bg-slate-900/80 text-slate-300",
-  },
-};
 
 /** Read-only model & average-score pills for the 3 AIVA status cards (spans only — no buttons). */
 function ModelScorePills({
@@ -318,32 +261,6 @@ export function Workshop3DStage({
     return () => window.clearInterval(timer);
   }, [activeWorkers.length]);
 
-  // Idea B: Session Task Stats Summary (excluding internal bookkeeping noise)
-  const stats = useMemo(() => {
-    let agSolo = 0;
-    let chiefJobs = 0;
-    let aivaJobs = 0;
-    let qaJobs = 0;
-    let criticJobs = 0;
-    let alerts = 0;
-    for (const t of snapshot.tasks) {
-      const lowTitle = t.title.trim().toLowerCase();
-      if (NOISE_TITLES.has(lowTitle) && t.risk_level === "low") continue;
-      if (t.executor === "aiva_critic") criticJobs += 1;
-      else if (t.executor === "aiva_qa") qaJobs += 1;
-      else if (t.executor === "aiva_chief") chiefJobs += 1;
-      else if (t.executor === "aiva") aivaJobs += 1;
-      else agSolo += 1;
-      // Monitor-Only: Chief (OpenCode Desktop) sessions never count toward the red Alerts counter
-      if (
-        t.executor !== "aiva_chief" &&
-        (t.risk_level !== "low" || t.status === "awaiting_approval")
-      )
-        alerts += 1;
-    }
-    return { agSolo, chiefJobs, aivaJobs, qaJobs, criticJobs, alerts };
-  }, [snapshot.tasks]);
-
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -374,22 +291,21 @@ export function Workshop3DStage({
   }, [sceneState, selectedAgent, ecoMode]);
 
   // Bots Roster Sync: poll GET /api/bots on mount, every 8s (visible tabs only)
-  // and immediately after any 'agent-hud:bots-updated' event.
+  // and immediately after any 'agent-hud:bots-updated' event — via the shared
+  // client cache so multiple mounted panels fire at most 1 request per tick.
   useEffect(() => {
     let cancelled = false;
     const loadBots = async () => {
       try {
-        const res = await fetch("/api/bots", { cache: "no-store" });
-        if (!res.ok) return;
-        const data = await res.json();
+        const data = await fetchBotsCached();
         if (!cancelled) {
-          setCustomBots(Array.isArray(data?.bots) ? data.bots : []);
+          setCustomBots(Array.isArray(data?.bots) ? (data.bots as RosterBotInput[]) : []);
         }
       } catch {
         // ignore transient poll failures — keep last known roster
       }
     };
-    loadBots();
+    void loadBots();
     const onBotsUpdated = () => {
       void loadBots();
     };
@@ -409,19 +325,6 @@ export function Workshop3DStage({
     controllerRef.current?.setTeamFocus?.(zone);
   };
 
-  // Dual-PM (AG + Chief concurrent, no other AIVA siblings): dedicated badge override
-  const dualPmSolo =
-    sceneState.dualPmActive &&
-    !sceneState.aivaActive &&
-    !sceneState.aivaQaActive &&
-    !sceneState.aivaCriticActive;
-  const badge = dualPmSolo
-    ? {
-        label: "DUAL PM • AG + AIVA CHIEF",
-        dot: "bg-cyan-300",
-        cls: "border-cyan-400/60 bg-cyan-950/75 text-amber-200",
-      }
-    : MODE_BADGE[sceneState.mode];
   const ramPct = sceneState.hostRamPct ?? 0;
   // Per-team total counts (5 permanent core avatars + custom roster bots)
   const rosterBots = sceneState.rosterBots;
@@ -438,7 +341,15 @@ export function Workshop3DStage({
     for (const bot of rosterBots) {
       if (seen.has(bot.team)) continue;
       seen.add(bot.team);
-      zones.push({ id: bot.team, label: getDepartmentTheme(bot.team).badge });
+      const theme = getDepartmentTheme(bot.team);
+      // Task 1.3: honor the bot's explicit team_label over the generic slug title
+      const customLabel =
+        typeof bot.teamLabel === "string" ? bot.teamLabel.trim() : "";
+      const label =
+        customLabel && customLabel !== theme.label
+          ? `🏢 ${customLabel}`
+          : theme.badge;
+      zones.push({ id: bot.team, label });
     }
     return zones;
   }, [rosterBots]);
@@ -476,56 +387,8 @@ export function Workshop3DStage({
         aria-label="3D Engineering Workshop Stage"
       />
 
-      {/* Top-Left Overlay: Workshop Mode + Idea B Session Stats + Alert Banner */}
-      <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2">
-        <div
-          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-bold tracking-wider backdrop-blur-md ${badge.cls}`}
-        >
-          <span className={`h-2 w-2 rounded-full ${badge.dot}`} />
-          {badge.label}
-        </div>
-        <div className="hidden items-center gap-2 rounded-lg border border-slate-700/80 bg-slate-950/75 px-2.5 py-1.5 font-mono text-[10px] text-slate-300 backdrop-blur-md md:inline-flex">
-          <span className="text-cyan-300">AG: {stats.agSolo}</span>
-          <span className="text-slate-600">|</span>
-          <span className="text-cyan-200">Chief: {stats.chiefJobs}</span>
-          <span className="text-slate-600">|</span>
-          <span className="text-amber-300">Builder: {stats.aivaJobs}</span>
-          <span className="text-slate-600">|</span>
-          <span className="text-emerald-300">QA: {stats.qaJobs}</span>
-          <span className="text-slate-600">|</span>
-          <span className="text-violet-300">Critic: {stats.criticJobs}</span>
-          <span className="text-slate-600">|</span>
-          <span className={stats.alerts > 0 ? "font-bold text-rose-400" : "text-emerald-400"}>
-            Alerts: {stats.alerts}
-          </span>
-        </div>
-        {sceneState.activeCustomBot && (
-          <div
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/60 bg-emerald-950/80 px-2.5 py-1.5 text-[10px] font-bold tracking-wide text-emerald-200 backdrop-blur-md"
-            title="Specialist guest bot task running on the workshop floor"
-          >
-            BOT: {sceneState.activeCustomBot.slug}
-          </div>
-        )}
-        {sceneState.activeProjectPrivate && (
-          <div
-            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/60 bg-amber-950/80 px-2.5 py-1.5 text-[10px] font-bold tracking-wide text-amber-200 backdrop-blur-md"
-            title="OpenCode Desktop session is Metadata-Only — commands, payloads and transcripts are never stored"
-          >
-            <Lock className="h-3 w-3" />
-            PRIVATE • METADATA-ONLY
-          </div>
-        )}
-        {sceneState.alertRuleLabel && (
-          <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/70 bg-rose-950/90 px-2.5 py-1.5 text-xs font-semibold text-rose-200 backdrop-blur-md">
-            <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
-            {sceneState.alertRuleLabel}
-          </div>
-        )}
-      </div>
-
-      {/* Row 2 (below Mode Badge): Floating Team Pod Zoom Bar — clear of RAM/Eco controls & Wallboard */}
-      <div className="absolute top-12 left-3 z-10 flex flex-wrap items-center gap-1.5">
+      {/* Task 1.2: single decluttered top-left row — team pod zoom bar + active status pills */}
+      <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5">
         {teamZones.map((zone) => (
           <button
             key={zone.id}
@@ -551,8 +414,31 @@ export function Workshop3DStage({
             </span>
           </button>
         ))}
+        {sceneState.activeCustomBot && (
+          <span
+            className="pointer-events-none inline-flex items-center gap-1.5 rounded-full border border-emerald-500/60 bg-emerald-950/80 px-2 py-1 text-[10px] font-bold tracking-wide text-emerald-200 backdrop-blur-md"
+            title="Specialist guest bot task running on the workshop floor"
+          >
+            BOT: {sceneState.activeCustomBot.slug}
+          </span>
+        )}
+        {sceneState.activeProjectPrivate && (
+          <span
+            className="pointer-events-none inline-flex items-center gap-1.5 rounded-full border border-amber-500/60 bg-amber-950/80 px-2 py-1 text-[10px] font-bold tracking-wide text-amber-200 backdrop-blur-md"
+            title="OpenCode Desktop session is Metadata-Only — commands, payloads and transcripts are never stored"
+          >
+            <Lock className="h-3 w-3" />
+            PRIVATE • METADATA-ONLY
+          </span>
+        )}
+        {sceneState.alertRuleLabel && (
+          <span className="pointer-events-none inline-flex items-center gap-1.5 rounded-full border border-rose-500/70 bg-rose-950/90 px-2 py-1 text-[10px] font-semibold text-rose-200 backdrop-blur-md">
+            <ShieldAlert className="h-3 w-3 text-rose-400" />
+            {sceneState.alertRuleLabel}
+          </span>
+        )}
         {sceneState.crossTeamDelivery?.active && (
-          <span className="inline-flex animate-pulse items-center gap-1 rounded-full border border-pink-400/70 bg-pink-950/85 px-2 py-1 text-[10px] font-semibold text-pink-200 backdrop-blur-md">
+          <span className="pointer-events-none inline-flex animate-pulse items-center gap-1 rounded-full border border-pink-400/70 bg-pink-950/85 px-2 py-1 text-[10px] font-semibold text-pink-200 backdrop-blur-md">
             ↪ {sceneState.crossTeamDelivery.label}
           </span>
         )}

@@ -1240,18 +1240,26 @@ export function createWorkshopScene(
   };
 
   // Re-derive the South-Annex layout from the current roster (only when the
-  // set of custom department ids changes — zero allocation otherwise).
+  // set of custom department ids OR their display labels changes — zero
+  // allocation otherwise).
   const rebuildDynamicLayout = (st: WorkshopSceneState) => {
     const list = st.rosterBots.slice(0, ROSTER_MAX_VISIBLE);
     const extraTeams: string[] = [];
+    const teamLabels = new Map<string, string>();
     const seenTeam = new Set<string>();
     for (const bot of list) {
       if (!isCoreTeamId(bot.team) && !seenTeam.has(bot.team)) {
         seenTeam.add(bot.team);
         extraTeams.push(bot.team);
+        // Task 1.3: honor the roster bot's explicit team_label for the rug
+        const label =
+          typeof bot.teamLabel === "string" ? bot.teamLabel.trim() : "";
+        if (label) teamLabels.set(bot.team, label);
       }
     }
-    const signature = extraTeams.join(",");
+    const signature = extraTeams
+      .map((t) => `${t}:${teamLabels.get(t) ?? ""}`)
+      .join(",");
     if (signature === extraLayoutSignature) return;
     extraLayoutSignature = signature;
 
@@ -1284,7 +1292,7 @@ export function createWorkshopScene(
         const team = rowTeams[k];
         const [x0, x1] = bounds[k];
         const cx = (x0 + x1) / 2;
-        const theme = getDepartmentTheme(team);
+        const theme = getDepartmentTheme(team, undefined, teamLabels.get(team));
         rugs.push({
           x0, x1, z0, z1,
           fill: theme.rugFillPastel,

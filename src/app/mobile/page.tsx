@@ -436,9 +436,9 @@ export default function MobileCompanionPage() {
       <main className="min-h-screen bg-[#080C14] px-3 py-4 text-slate-100">
         <div className="mx-auto flex min-h-[70vh] max-w-md flex-col justify-center gap-4">
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 text-center">
-            <h1 className="text-lg font-bold">AGENT HUD • MOBILE</h1>
+            <h1 className="text-lg font-bold">Orbit Studio Mobile</h1>
             <p className="mt-2 text-sm text-slate-400">
-              สแกน QR จากหน้าคอม หรือกรอกรหัส 6 หลักเพื่อจับคู่
+              Multi-team companion — สแกน QR จากหน้าคอม หรือกรอกรหัส 6 หลักเพื่อจับคู่
             </p>
           </div>
           {authNotice && (
@@ -492,7 +492,7 @@ export default function MobileCompanionPage() {
         <header className="sticky top-0 z-10 rounded-2xl border border-slate-800 bg-slate-900/90 p-3 backdrop-blur">
           <div className="flex items-center justify-between gap-2">
             <h1 className="text-sm font-bold tracking-wide">
-              AGENT HUD • MOBILE
+              Orbit Studio Mobile
             </h1>
             <span
               className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${

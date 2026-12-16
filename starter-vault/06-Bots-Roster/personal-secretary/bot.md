@@ -1,6 +1,12 @@
 ---
-name: personal-secretary
+slug: personal-secretary
+name: Personal Secretary
 description: Generic personal-secretary bot — inbox triage, scheduling summaries, and follow-up tracking.
+team: office
+hat: headset
+color: "#34d399"
+local_only: true
+memory_policy: persistent
 ---
 
 # Bot: Personal Secretary

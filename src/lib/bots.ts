@@ -128,8 +128,8 @@ export const PRESET_BOTS: PresetBot[] = [
     hat: "beret",
   },
   {
-    slug: "marketing-strategist",
-    name: "Marketing Strategist",
+    slug: "growth-campaign-strategist",
+    name: "Growth & Campaign Strategist",
     description: "Turns engineering handoff briefs into persona value props and campaign angles.",
     role: "Value propositions, 3 distinct campaign angles, headlines, and honest ROI messaging.",
     scope: "Never overclaims unbuilt features; zero-hallucination messaging only.",
@@ -157,7 +157,7 @@ export const PRESET_BOTS: PresetBot[] = [
     scope: "Works only from approved briefs; human approval before anything is published.",
     style: "Engaging, on-brand, zero overclaim.",
     team: "marketing",
-    color: "#fb7185",
+    color: "#f43f5e",
     hat: "beret",
   },
   {
@@ -321,26 +321,30 @@ export function buildBotMarkdown(fields: {
   /** Phase F: unmanaged scalar keys (icon, engine_role, ...) preserved across edits. */
   extraFrontmatter?: Record<string, string>;
 }): string {
+  const oneLine = (v: string) => v.replace(/[\r\n]+/g, " ").trim();
   const lines: string[] = ["---"];
-  if (fields.slug) lines.push(`slug: ${fields.slug}`);
-  lines.push(`name: ${fields.name}`);
-  lines.push(`description: ${fields.description.replace(/\r?\n/g, " ")}`);
-  if (fields.model) lines.push(`model: ${fields.model}`);
-  if (fields.workingDir) lines.push(`working_dir: ${fields.workingDir}`);
+  if (fields.slug) lines.push(`slug: ${oneLine(fields.slug)}`);
+  lines.push(`name: ${oneLine(fields.name)}`);
+  lines.push(`description: ${oneLine(fields.description)}`);
+  if (fields.model) lines.push(`model: ${oneLine(fields.model)}`);
+  if (fields.workingDir) lines.push(`working_dir: ${oneLine(fields.workingDir)}`);
   lines.push(`local_only: ${fields.localOnly === false ? "false" : "true"}`);
   if (fields.extraFrontmatter) {
     for (const [key, value] of Object.entries(fields.extraFrontmatter)) {
-      lines.push(`${key}: ${value}`);
+      const cleanKey = oneLine(key);
+      if (/^[A-Za-z0-9_-]+$/.test(cleanKey)) {
+        lines.push(`${cleanKey}: ${oneLine(value)}`);
+      }
     }
   }
-  if (fields.team) lines.push(`team: ${fields.team}`);
-  if (fields.teamLabel) lines.push(`team_label: ${fields.teamLabel}`);
-  if (fields.color) lines.push(`color: ${fields.color}`);
-  if (fields.hat) lines.push(`hat: ${fields.hat}`);
-  if (fields.memoryPolicy) lines.push(`memory_policy: ${fields.memoryPolicy}`);
+  if (fields.team) lines.push(`team: ${oneLine(fields.team)}`);
+  if (fields.teamLabel) lines.push(`team_label: ${oneLine(fields.teamLabel)}`);
+  if (fields.color) lines.push(`color: ${oneLine(fields.color)}`);
+  if (fields.hat) lines.push(`hat: ${oneLine(fields.hat)}`);
+  if (fields.memoryPolicy) lines.push(`memory_policy: ${oneLine(fields.memoryPolicy)}`);
   if (Array.isArray(fields.skills) && fields.skills.length > 0) {
     lines.push("skills:");
-    for (const s of fields.skills) lines.push(`  - ${s}`);
+    for (const s of fields.skills) lines.push(`  - ${oneLine(s)}`);
   }
   lines.push("---", "");
   if (fields.persona) lines.push(fields.persona, "");
@@ -436,15 +440,16 @@ export function extractExtraBotFrontmatter(
  * `skills`) and the entire markdown body stay byte-preserved.
  */
 export function updateBotMarkdownModel(content: string, model: string): string {
+  const cleanModel = model.replace(/[\r\n]+/g, " ").trim();
   const match = content.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)(\r?\n?[\s\S]*)$/);
   if (!match) return content;
   const [, open, frontBlock, close, body] = match;
   const lines = frontBlock.split(/\r?\n/);
   const idx = lines.findIndex((line) => /^model:\s*/.test(line));
   if (idx >= 0) {
-    lines[idx] = `model: ${model}`;
+    lines[idx] = `model: ${cleanModel}`;
   } else {
-    lines.push(`model: ${model}`);
+    lines.push(`model: ${cleanModel}`);
   }
   return `${open}${lines.join("\n")}${close}${body}`;
 }

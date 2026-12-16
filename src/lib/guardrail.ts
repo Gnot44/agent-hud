@@ -31,18 +31,23 @@ export function loadGlobalRules(rulesPath = DEFAULT_RULES_PATH): CompiledRule[] 
   if (rulesPath === DEFAULT_RULES_PATH && cachedRules) {
     return cachedRules;
   }
-  const raw = JSON.parse(fs.readFileSync(rulesPath, "utf-8")) as RawRule[];
-  const compiled = raw.map((r) => ({
-    id: r.id,
-    title: r.title,
-    severity: r.severity,
-    reason: r.reason,
-    regex: new RegExp(Buffer.from(r.pattern_b64, "base64").toString("utf-8"), "i"),
-  }));
-  if (rulesPath === DEFAULT_RULES_PATH) {
-    cachedRules = compiled;
+  try {
+    const raw = JSON.parse(fs.readFileSync(rulesPath, "utf-8")) as RawRule[];
+    if (!Array.isArray(raw)) return [];
+    const compiled = raw.map((r) => ({
+      id: r.id,
+      title: r.title,
+      severity: r.severity,
+      reason: r.reason,
+      regex: new RegExp(Buffer.from(r.pattern_b64, "base64").toString("utf-8"), "i"),
+    }));
+    if (rulesPath === DEFAULT_RULES_PATH) {
+      cachedRules = compiled;
+    }
+    return compiled;
+  } catch {
+    return [];
   }
-  return compiled;
 }
 
 export function scanCommandText(

@@ -11,6 +11,7 @@ export const runtime = "nodejs";
 interface SnapshotFileEntry {
   path?: unknown;
   action?: unknown;
+  kind?: unknown;
   after_sha256?: unknown;
   before_sha256?: unknown;
 }
@@ -18,6 +19,24 @@ interface SnapshotFileEntry {
 interface BackupEntry {
   encoding?: unknown;
   content?: unknown;
+  base64?: unknown;
+}
+
+function lookupBackupBuffer(
+  backups: Record<string, BackupEntry>,
+  rel: string
+): Buffer | null {
+  const norm = rel.replace(/\\/g, "/");
+  const win = rel.replace(/\//g, "\\");
+  const entry = backups[rel] ?? backups[norm] ?? backups[win];
+  if (!entry || typeof entry !== "object") return null;
+  if (typeof entry.content === "string") {
+    return Buffer.from(entry.content, entry.encoding === "base64" ? "base64" : "utf-8");
+  }
+  if (typeof entry.base64 === "string") {
+    return Buffer.from(entry.base64, "base64");
+  }
+  return null;
 }
 
 interface Conflict {
@@ -124,7 +143,7 @@ export async function POST(
       conflicts.push({ path: rel, reason: "unsafe_path" });
       continue;
     }
-    const action = String(entry.action ?? "");
+    const action = String(entry.action ?? entry.kind ?? "");
     if (action === "added" || action === "modified") {
       let st: fs.Stats;
       try {
@@ -153,9 +172,17 @@ export async function POST(
         conflicts.push({ path: rel, reason: "sha256_mismatch" });
         continue;
       }
+      if (action === "modified" && lookupBackupBuffer(backups, rel) === null) {
+        conflicts.push({ path: rel, reason: "missing_backup" });
+        continue;
+      }
     } else if (action === "deleted") {
       if (fs.existsSync(abs)) {
         conflicts.push({ path: rel, reason: "file_exists" });
+        continue;
+      }
+      if (lookupBackupBuffer(backups, rel) === null) {
+        conflicts.push({ path: rel, reason: "missing_backup" });
         continue;
       }
     } else {
@@ -169,30 +196,51 @@ export async function POST(
     return NextResponse.json({ error: "undo_conflict", conflicts }, { status: 409 });
   }
 
-  // ---- Phase 2: atomic restore (all pre-checks passed) ----
+  // ---- Phase 2: atomic restore with in-memory rollback on partial failure ----
   let restored = 0;
   let deleted = 0;
+  const rollbackOps: Array<() => void> = [];
   try {
     for (const { entry, abs } of resolved) {
-      const action = String(entry.action ?? "");
+      const action = String(entry.action ?? entry.kind ?? "");
       const rel = String(entry.path ?? "");
       if (action === "added") {
         if (fs.existsSync(abs)) {
+          const prevBytes = fs.readFileSync(abs);
           fs.unlinkSync(abs);
+          rollbackOps.push(() => {
+            fs.mkdirSync(path.dirname(abs), { recursive: true });
+            fs.writeFileSync(abs, prevBytes);
+          });
           deleted += 1;
         }
         continue;
       }
-      const backup = backups[rel];
-      const content =
-        backup && typeof backup.content === "string"
-          ? Buffer.from(backup.content, backup.encoding === "base64" ? "base64" : "utf-8")
-          : Buffer.alloc(0);
+      const content = lookupBackupBuffer(backups, rel);
+      if (content === null) {
+        throw new Error(`Missing backup content for ${rel}`);
+      }
+      const existedBefore = fs.existsSync(abs);
+      const prevBytes = existedBefore ? fs.readFileSync(abs) : null;
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, content);
+      rollbackOps.push(() => {
+        if (existedBefore && prevBytes !== null) {
+          fs.writeFileSync(abs, prevBytes);
+        } else if (fs.existsSync(abs)) {
+          fs.unlinkSync(abs);
+        }
+      });
       restored += 1;
     }
   } catch (err) {
+    for (let i = rollbackOps.length - 1; i >= 0; i -= 1) {
+      try {
+        rollbackOps[i]();
+      } catch {
+        // Best-effort rollback
+      }
+    }
     return NextResponse.json(
       { error: "restore_failed", detail: err instanceof Error ? err.message : String(err) },
       { status: 500 }

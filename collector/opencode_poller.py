@@ -168,8 +168,12 @@ class OpenCodePoller:
         updated = int(session.get("time_updated") or 0)
         if busy <= idle:
             return False
-        if session.get("time_archived") is not None and self._role_of(session) not in ("aiva_qa", "aiva_critic"):
-            return False  # --archived QA/Critic spawned by Chief stay visible; archived chats are over
+        if (
+            session.get("time_archived") is not None
+            and self._role_of(session) not in ("aiva_qa", "aiva_critic")
+            and self._bot_id_of(session) is None
+        ):
+            return False  # --archived QA/Critic & zero-memory bots stay visible while busy; archived chats are over
         return now_ms - max(busy, updated) < self.stale_busy_ms  # crash guard: never "working forever"
 
     @staticmethod

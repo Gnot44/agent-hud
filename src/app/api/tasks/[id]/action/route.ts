@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { applyTaskAction, getDb } from "@/lib/db";
+import { isLanGatewayRequest } from "@/lib/lan-auth";
 import { verifyLocalMutationRequest } from "@/lib/request-guard";
 import type { TaskActionType } from "@/lib/types";
 
@@ -27,6 +28,12 @@ export async function POST(
     return NextResponse.json(
       { error: "Invalid action. Expected approve | edit | reject | kill" },
       { status: 400 }
+    );
+  }
+  if (body.action === "edit" && isLanGatewayRequest(req)) {
+    return NextResponse.json(
+      { error: "edit_action_desktop_only" },
+      { status: 403 }
     );
   }
 

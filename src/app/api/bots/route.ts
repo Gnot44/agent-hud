@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
-import { verifyLanReadOrLoopback } from "@/lib/lan-auth";
+import { isLanGatewayRequest, verifyLanReadOrLoopback } from "@/lib/lan-auth";
 import { verifyLocalMutationRequest } from "@/lib/request-guard";
 import {
   SLUG_RE,
@@ -18,7 +18,7 @@ import {
   removeWikiLink,
   resolveSlug,
 } from "@/lib/bots";
-import { upsertRoleConfig } from "@/lib/db";
+import { deleteRoleConfig, upsertRoleConfig } from "@/lib/db";
 import { DEPARTMENT_BLUEPRINTS } from "@/lib/department-blueprints";
 import { isLocalModelId } from "@/lib/models-catalog";
 
@@ -38,8 +38,12 @@ export async function GET(req: NextRequest) {
 
   // Phase F: single-bot detail mode — `GET /api/bots?slug=<slug>` returns the
   // full BotSummary (including the markdown `persona` body) for the Edit form.
+  const isLan = isLanGatewayRequest(req);
   const slugParam = req.nextUrl.searchParams.get("slug")?.trim() ?? "";
   if (slugParam) {
+    if (isLan) {
+      return NextResponse.json({ error: "Desktop-only endpoint" }, { status: 403 });
+    }
     if (!SLUG_RE.test(slugParam)) {
       return NextResponse.json({ error: "invalid slug" }, { status: 400 });
     }
@@ -48,6 +52,18 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "bot not found" }, { status: 404 });
     }
     return NextResponse.json({ bot });
+  }
+
+  if (isLan) {
+    return NextResponse.json({
+      mode,
+      botsRoot: "",
+      vaultHome: null,
+      bots: listBots(root).map((b) => ({ ...b, working_dir: "", persona: "" })),
+      availableSkills: [],
+      presets: [],
+      departmentBlueprints: [],
+    });
   }
 
   return NextResponse.json({
@@ -84,6 +100,7 @@ export async function POST(req: NextRequest) {
     team_label?: string;
     color?: string;
     hat?: string;
+    create_only?: boolean;
   };
   try {
     body = (await req.json()) as typeof body;
@@ -130,6 +147,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Failed to write bot.md" }, { status: 500 });
     }
     upsertWikiLink(vaultHome, slug, name);
+    if (importedModel && !(process.env.VITEST && !process.env.AGENT_HUD_DB)) {
+      try {
+        upsertRoleConfig(`bot:${slug}`, importedModel);
+      } catch {
+        // Best-effort SQLite sync
+      }
+    }
     return NextResponse.json({ ok: true, mode: "import", slug, name });
   }
 
@@ -167,6 +191,15 @@ export async function POST(req: NextRequest) {
   // editing an existing bot.md so the Edit round-trip never drops fields.
   const botFile = path.join(dir, "bot.md");
   const existed = fs.existsSync(botFile);
+  if (body.create_only === true && existed) {
+    return NextResponse.json(
+      {
+        error: "bot_already_exists",
+        message: "Bot slug already exists. Edit the existing bot or choose a different slug.",
+      },
+      { status: 409 }
+    );
+  }
   let extraFrontmatter: Record<string, string> | undefined;
   if (existed) {
     try {
@@ -250,5 +283,12 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: "Failed to remove bot directory" }, { status: 500 });
   }
   removeWikiLink(vaultHome, slug);
+  if (!(process.env.VITEST && !process.env.AGENT_HUD_DB)) {
+    try {
+      deleteRoleConfig(`bot:${slug}`);
+    } catch {
+      // Best-effort cleanup
+    }
+  }
   return NextResponse.json({ ok: true, removed: slug });
 }

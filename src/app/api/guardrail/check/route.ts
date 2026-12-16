@@ -32,6 +32,7 @@ export async function POST(req: NextRequest) {
   if (denied) return denied;
 
   let body: {
+    task_id?: string | null;
     title?: string;
     command_payload?: string;
     executor?: string;
@@ -102,7 +103,16 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  const taskId = crypto.randomUUID();
+  const requestedTaskId =
+    typeof body.task_id === "string" && /^[a-zA-Z0-9_-]{8,64}$/.test(body.task_id.trim())
+      ? body.task_id.trim()
+      : null;
+  const existingTask = requestedTaskId
+    ? (db
+        .prepare(`SELECT id FROM agent_tasks WHERE id = ?`)
+        .get(requestedTaskId) as { id: string } | undefined)
+    : undefined;
+  const taskId = existingTask ? existingTask.id : crypto.randomUUID();
   const now = new Date().toISOString();
 
   // Privacy choke point (scan already ran in-memory above): private projects persist a
@@ -110,20 +120,31 @@ export async function POST(req: NextRequest) {
   // and metadata-only raw_payload — zero prompt text, zero working_dir subpaths.
   const redacted = redactTaskPayloadForDb(body.working_dir ?? null, title, commandPayload);
 
-  db.prepare(
-    `INSERT INTO agent_tasks
-       (id, title, executor, tool_category, command_payload, status, risk_level, matched_rules, pid, started_at, bot_id)
-     VALUES (?, ?, ?, 'powershell', ?, 'awaiting_approval', ?, ?, NULL, ?, ?)`
-  ).run(
-    taskId,
-    redacted.title.slice(0, 180),
-    executor,
-    redacted.commandPayload.slice(0, 4000),
-    scan.risk_level,
-    JSON.stringify(scan.matched_rules),
-    now,
-    botId
-  );
+  if (existingTask) {
+    db.prepare(
+      `UPDATE agent_tasks
+       SET status = 'awaiting_approval',
+           risk_level = ?,
+           matched_rules = ?,
+           started_at = COALESCE(started_at, ?)
+       WHERE id = ?`
+    ).run(scan.risk_level, JSON.stringify(scan.matched_rules), now, taskId);
+  } else {
+    db.prepare(
+      `INSERT INTO agent_tasks
+         (id, title, executor, tool_category, command_payload, status, risk_level, matched_rules, pid, started_at, bot_id)
+       VALUES (?, ?, ?, 'powershell', ?, 'awaiting_approval', ?, ?, NULL, ?, ?)`
+    ).run(
+      taskId,
+      redacted.title.slice(0, 180),
+      executor,
+      redacted.commandPayload.slice(0, 4000),
+      scan.risk_level,
+      JSON.stringify(scan.matched_rules),
+      now,
+      botId
+    );
+  }
 
   const ruleIds = scan.matched_rules.map((r) => r.id).join(", ");
   db.prepare(

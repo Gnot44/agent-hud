@@ -507,6 +507,22 @@ class OpenCodePollerTest(unittest.TestCase):
         self.assertEqual(self._task("oc-orphan-qa")[5], "completed")
         self.assertEqual(self._task("ag-live-1")[5], "running")
 
+    def test_archived_zero_memory_bot_session_is_tracked_while_busy(self):
+        add_session(
+            self.oc,
+            "ses-zero-mem-bot",
+            title="[BOT-security-auditor] agent-hud",
+            directory="D:/workspace/agent-hud",
+            agent="build",
+            archived=NOW_MS - 50,
+        )
+        self.poller.poll(now_ms=NOW_MS)
+        row = self.hud_conn.execute(
+            "SELECT executor, status, bot_id FROM agent_tasks WHERE id LIKE 'oc-%'"
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(("aiva", "running", "security-auditor"), row)
+
 
 if __name__ == "__main__":
     unittest.main()

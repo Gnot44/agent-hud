@@ -303,6 +303,7 @@ def verify_and_kill_pid(
     expected_exe: str = "opencode-cli.exe",
     lookup_fn: Callable[[int], Optional[str]] = get_process_name_by_pid,
     is_protected_fn: Callable[[int], bool] = is_protected_desktop_daemon,
+    allowed_exes: Optional[Tuple[str, ...]] = None,
 ) -> Tuple[bool, str]:
     # Refuse before any lookup/taskkill: the OpenCode Desktop daemon is never killable here
     if is_protected_fn(pid) is True:
@@ -310,7 +311,16 @@ def verify_and_kill_pid(
     actual = lookup_fn(pid)
     if actual is None:
         return (False, f"pid {pid} not running")
-    if actual.lower() != expected_exe.lower():
+    allowed = (
+        tuple(e.lower() for e in allowed_exes)
+        if allowed_exes is not None
+        else (
+            ("opencode-cli.exe", "powershell.exe")
+            if expected_exe.lower() == "opencode-cli.exe"
+            else (expected_exe.lower(),)
+        )
+    )
+    if actual.lower() not in allowed:
         return (False, f"refused: process mismatch (found '{actual}', expected '{expected_exe}')")
     res = subprocess.run(
         ["taskkill", "/PID", str(pid), "/T", "/F"],
@@ -320,7 +330,7 @@ def verify_and_kill_pid(
         errors="replace",
     )
     if res.returncode == 0:
-        return (True, f"terminated {expected_exe} (PID {pid})")
+        return (True, f"terminated {actual} (PID {pid})")
     return (False, f"taskkill failed ({res.returncode}): {res.stderr.strip()}")
 
 
@@ -370,6 +380,7 @@ def sweep_stale_running_tasks(
     conn: sqlite3.Connection,
     aiva_pids: List[int],
     stale_seconds: float = STALE_RUNNING_SECONDS,
+    pid_lookup_fn: Optional[Callable[[int], Optional[str]]] = None,
 ) -> int:
     """Close AIVA-owned 'running' tasks that died without task_finished: only when started_at is older than
     stale_seconds AND the bound pid is dead (or no pid bound and no opencode-cli.exe is alive at all).
@@ -391,6 +402,10 @@ def sweep_stale_running_tasks(
         if pid is not None:
             if str(pid) in alive:
                 continue
+            if pid_lookup_fn is not None:
+                actual_exe = pid_lookup_fn(int(pid))
+                if actual_exe and actual_exe.lower() in ("opencode-cli.exe", "powershell.exe"):
+                    continue
             next_status = "failed"
         elif alive:
             continue
@@ -1122,19 +1137,25 @@ class TranscriptTailer:
                        WHERE id = ?""",
                     (next_status, now, dur_ms, db_task_id),
                 )
-                self.conn.execute(
-                    """INSERT INTO agent_telemetry
-                       (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload, created_at)
-                       VALUES (?, ?, 'antigravity', ?, ?, ?, ?)""",
-                    (
-                        db_task_id,
-                        owner,
-                        "dialogue" if exit_code == 0 else "error",
-                        f"Task exited with code {exit_code}",
-                        json.dumps({"exit_code": exit_code, "latency_ms": dur_ms}, ensure_ascii=False),
-                        now,
-                    ),
-                )
+                exit_summary = f"Task exited with code {exit_code}"
+                dup_exit = self.conn.execute(
+                    "SELECT 1 FROM agent_telemetry WHERE task_id = ? AND speech_summary = ? LIMIT 1",
+                    (db_task_id, exit_summary),
+                ).fetchone()
+                if not dup_exit:
+                    self.conn.execute(
+                        """INSERT INTO agent_telemetry
+                           (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload, created_at)
+                           VALUES (?, ?, 'antigravity', ?, ?, ?, ?)""",
+                        (
+                            db_task_id,
+                            owner,
+                            "dialogue" if exit_code == 0 else "error",
+                            exit_summary,
+                            json.dumps({"exit_code": exit_code, "latency_ms": dur_ms}, ensure_ascii=False),
+                            now,
+                        ),
+                    )
                 if owner in ("aiva", "aiva_qa", "aiva_critic") and exit_code == 0:
                     self._aiva_conn_errors.pop(owner, None)
 
@@ -1174,19 +1195,25 @@ class TranscriptTailer:
                        WHERE id = ?""",
                     (next_status, now, dur_ms, db_task_id),
                 )
-                self.conn.execute(
-                    """INSERT INTO agent_telemetry
-                       (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload, created_at)
-                       VALUES (?, ?, 'antigravity', ?, ?, ?, ?)""",
-                    (
-                        db_task_id,
-                        owner,
-                        "dialogue" if exit_code == 0 else "error",
-                        f"Task exited with code {exit_code}",
-                        json.dumps({"exit_code": exit_code, "latency_ms": dur_ms}, ensure_ascii=False),
-                        now,
-                    ),
-                )
+                exit_summary = f"Task exited with code {exit_code}"
+                dup_exit = self.conn.execute(
+                    "SELECT 1 FROM agent_telemetry WHERE task_id = ? AND speech_summary = ? LIMIT 1",
+                    (db_task_id, exit_summary),
+                ).fetchone()
+                if not dup_exit:
+                    self.conn.execute(
+                        """INSERT INTO agent_telemetry
+                           (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload, created_at)
+                           VALUES (?, ?, 'antigravity', ?, ?, ?, ?)""",
+                        (
+                            db_task_id,
+                            owner,
+                            "dialogue" if exit_code == 0 else "error",
+                            exit_summary,
+                            json.dumps({"exit_code": exit_code, "latency_ms": dur_ms}, ensure_ascii=False),
+                            now,
+                        ),
+                    )
                 if owner in ("aiva", "aiva_qa", "aiva_critic"):
                     if exit_code == 0:
                         self._aiva_conn_errors.pop(owner, None)
@@ -1354,7 +1381,8 @@ def process_kill_requests(conn: sqlite3.Connection) -> None:
     ).fetchall()
     for task_id, pid in rows:
         ok, msg = verify_and_kill_pid(int(pid))
-        conn.execute("UPDATE agent_tasks SET pid = NULL WHERE id = ?", (task_id,))
+        if ok or "not running" in msg.lower():
+            conn.execute("UPDATE agent_tasks SET pid = NULL WHERE id = ?", (task_id,))
         conn.execute(
             """INSERT INTO agent_telemetry
                (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload, created_at)
@@ -1644,9 +1672,9 @@ def run_collector(
               OR (status = 'awaiting_approval' AND (executor = 'antigravity' OR matched_rules LIKE '%IDE-ALLOW%'))""",
         (utc_now(),),
     )
-    # Clean legacy misattributed rows (edit_file/read_file/AST-check wrongly marked as aiva)
+    # Clean legacy misattributed AST-check rows without clobbering bot/poller file-inspection rows
     conn.execute(
-        "UPDATE agent_tasks SET executor = 'antigravity' WHERE executor = 'aiva' AND (tool_category = 'file' OR title LIKE '%Verify PowerShell AST%')"
+        "UPDATE agent_tasks SET executor = 'antigravity' WHERE executor = 'aiva' AND id NOT LIKE 'oc-%' AND bot_id IS NULL AND title LIKE '%Verify PowerShell AST%'"
     )
     conn.execute(
         "DELETE FROM agent_telemetry WHERE source_agent = 'aiva' AND event_type = 'log_stream' AND (speech_summary LIKE '%Ready in%' OR speech_summary LIKE '%run-hud.mjs%' OR speech_summary LIKE '%Starting...%')"
@@ -1746,7 +1774,11 @@ def run_collector(
                 if ag_st == "working" and (now_ts - tailer._last_ag_activity_ts) > 25.0:
                     ag_st = "idle"
                     tailer._ag_status = "idle"
-                swept = sweep_stale_running_tasks(conn, list_processes_by_name("opencode-cli.exe"))
+                swept = sweep_stale_running_tasks(
+                    conn,
+                    list_processes_by_name("opencode-cli.exe"),
+                    pid_lookup_fn=get_process_name_by_pid,
+                )
                 if swept:
                     print(f"[agent-hud] Reaped {swept} stale AIVA task(s) with dead PIDs", flush=True)
                 update_heartbeats(

@@ -39,12 +39,16 @@ export function loadPrivacyConfig(configPath = DEFAULT_PRIVACY_CONFIG_PATH): Pri
     };
     cfg = {
       version: raw.version ?? 1,
-      privateProjects: (raw.private_projects ?? FALLBACK_CONFIG.privateProjects).map((p) =>
-        p.toLowerCase()
-      ),
-      privatePathKeywords: (raw.private_path_keywords ?? FALLBACK_CONFIG.privatePathKeywords).map(
-        (k) => k.toLowerCase()
-      ),
+      privateProjects: (
+        Array.isArray(raw.private_projects) && raw.private_projects.length > 0
+          ? raw.private_projects
+          : FALLBACK_CONFIG.privateProjects
+      ).map((p) => p.toLowerCase()),
+      privatePathKeywords: (
+        Array.isArray(raw.private_path_keywords) && raw.private_path_keywords.length > 0
+          ? raw.private_path_keywords
+          : FALLBACK_CONFIG.privatePathKeywords
+      ).map((k) => k.toLowerCase()),
       redactedPlaceholder: raw.redacted_placeholder ?? FALLBACK_CONFIG.redactedPlaceholder,
     };
   } catch {

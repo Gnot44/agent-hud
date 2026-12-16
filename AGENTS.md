@@ -1,4 +1,4 @@
-# Agent Workshop 3D HUD — Project Rules (`AGENTS.md`)
+# Orbit Studio (`agent-hud`) — Project Rules (`AGENTS.md`)
 
 > **Global Rules:** ปฏิบัติตาม Global Corporate WatchGuard EDR Security Rules, `[SECURITY RULE ALERT]` (Risk Level สูง/กลาง/ต่ำ + รอ Allow/Deny), และ Orchestrator/AIVA Workflow (เขียนโจทย์ด้วย IDE `write_file` ลง `.aiva-prompt.md` แล้วส่งงานผ่าน `& "$HOME\.gemini\bin\invoke-aiva.ps1" -WorkingDirectory "D:\Pro-manage\agent-hud" -Role <Builder|QA|Critic> -FreshSession -TaskPromptFile "D:\Pro-manage\agent-hud\.aiva-prompt.md" -DeletePromptFile` — ห้ามยัดโจทย์ยาวหรือโค้ด/HTML ใน `-TaskPrompt` บนบรรทัดคำสั่ง `powershell.exe` เด็ดขาด) อย่างเคร่งครัดเสมอ
 
@@ -50,6 +50,11 @@ When editing, testing, or extending `D:\Pro-manage\agent-hud`, follow these proj
   - Bot-exclusive skills ถูกค้นอัตโนมัติจาก `<botsRoot>/<slug>/skills/<skill>/SKILL.md` เฉพาะสลาคนั้น (`skills` + `exclusive_skills`) และสคริปต์ต้องอินเจ็กต์ `[Bot-Exclusive Skill Files: ...]` ใน `[BOT PROFILE]`
   - `buildCrossTeamHandoffBrief` ต้องมีข้อความส่งต่อทุกแผนก (Marketing byte-identical / Office Draft-Only อีเมล / Engineering โค้ด / QA Read-Only / Other) และ `crossTeamDelivery` ต้อง parse `fromTeam` จาก `\[ใบส่งมอบงานข้ามทีมจาก ...\]` ในชื่อหัวข้อ
   - `[CLOUD-LEAK AIRLOCK]` ใน `starter-vault/bin/invoke-aiva.ps1`: พารามิเตอร์ `-CallerSource` + `$isPrivateCtx` อ่านจาก `rules/privacy-config.json` (`private_projects` + `private_path_keywords`, fallback `office-ops`) + ไล่ Parent Process สูงสุด 6 hops ผ่าน `Get-CimInstance Win32_Process` — อนุญาตเมื่อมี OpenCode.exe/opencode-cli.exe หรือ `CallerSource = LocalHud` + Hop-1 เป็น node.exe (`next|start-server|run-hud`, ห้าม `-e/--eval`) และ `exit 5` เมื่อพบ Cloud AI host (`agy/antigravity*/claude/codex/cursor/language_server_windows`) — ไฟล์นี้ต้องเป็น **PURE ASCII** เสมอ
+- **Phase G Orbit Studio Rebrand, Workspace Picker & Audit Hardening:**
+  - UI rebrand เป็น **Orbit Studio** (`metadata.title = "Orbit Studio — Multi-team AI workspace"`; header `Orbit` bold slate-100 + `Studio` cyan-400) และ 3D stage declutter (ลบแถว counter pills — เหลือปุ่มซูม + BOT/PRIVATE/alert pills)
+  - **Workspace Picker Dropdown** (`src/lib/workspaces.ts` + `GET /api/workspaces` + `SplitTerminal`): `isSafeWorkingDirectory` บล็อก drive root / `C:\Windows` / `Program Files` / `ProgramData` / `%TEMP%` / `/etc` ฯลฯ; `GET /api/workspaces` และ `working_dir` override ใน `POST /api/dispatch` เป็น **Desktop-only** (`403`_over_LAN); บอท Cloud (`local_only: false`) ห้าม Target private workspace (`400 cloud_bot_cannot_target_private_workspace`)
+  - Provider connection badges (`🟢 / ⊞️`) อ่านจาก `connected_providers` ของ `GET /api/models` (เฉพาะ `Object.keys` — zero API keys); `POST /api/bots` รับ `create_only: true` → `409 bot_already_exists` เมื่อ slug มีอยู่แล้ว; `DELETE /api/bots` ล้าง `agent_role_configs['bot:<slug>']` เสมอ; frontmatter fields ถูก(strip `\r\n`)กัน key-injection
+  - LAN security boundaries: `edit` ใน `POST /api/tasks/[id]/action` เป็น Desktop-only (`403 edit_action_desktop_only`); `test_url` ใน `POST /api/aiva/health` อนุญาตเฉพาะ VITEST/test environment (`403 test_url_forbidden_outside_test`); `[CLOUD-LEAK AIRLOCK]` (`exit 5`) และ `[LOCAL-ONLY GUARD]` (`exit 2`) ยังเป็น hard blocks เดิม
 - **Zero Secrets:** Repo นี้เป็น Open-Source-Ready — ห้าม Commit โทเคน/IP/URL ภายในจริง (ใช้ Env Config เท่านั้น)
 
 ## 3. Verification Commands

@@ -4,7 +4,8 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { getDb } from "./db";
 import { isPrivateTarget } from "./privacy";
-import { resolveBotsRoot } from "./bots";
+import { resolveBotsRoot, scanForInjection } from "./bots";
+import { isSafeWorkingDirectory } from "./workspaces";
 import { executeDispatch, parseBotFrontMatter } from "./dispatch-runner";
 import type { AgentRoutine, RoutineScheduleKind } from "./types";
 
@@ -199,6 +200,20 @@ export function createRoutine(
   }
   const workingDir =
     typeof input.working_dir === "string" ? input.working_dir.trim() : "";
+
+  // Task 2.3 (X-5): routines are unattended prompts — block injection payloads
+  // and dangerous working directories before any row is written.
+  const routineInjectionReasons = scanForInjection(prompt);
+  if (routineInjectionReasons.length > 0) {
+    throw new Error(`unsafe_routine_prompt: ${routineInjectionReasons.join(", ")}`);
+  }
+  if (workingDir) {
+    const safeDir = isSafeWorkingDirectory(workingDir);
+    if (!safeDir.ok) {
+      throw new Error(`unsafe_working_dir: ${safeDir.reason ?? "invalid_path"}`);
+    }
+  }
+
   const timeHm =
     typeof input.time_hm === "string" && input.time_hm ? input.time_hm : "08:30";
   const weekday = input.weekday === undefined ? 1 : input.weekday;

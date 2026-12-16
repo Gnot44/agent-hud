@@ -192,13 +192,10 @@ export default function AgentHudPage() {
             <ShieldCheck className="h-4 w-4 text-cyan-400" />
           </div>
           <div>
-            <h1 className="text-sm font-bold tracking-wider text-slate-100">
-              AGENT WORKSHOP <span className="text-cyan-400">3D</span>{" "}
-              <span className="text-slate-500">×</span> GLOBAL-RULE HUD
+            <h1 className="text-sm font-bold text-slate-100">
+              Orbit <span className="text-cyan-400">Studio</span>
             </h1>
-            <p className="text-[11px] text-slate-400">
-              Pastel Modern Multi-Team Campus • Antigravity &amp; AIVA Co-Op • SQLite WAL
-            </p>
+            <p className="text-[11px] text-slate-400">Multi-team AI workspace</p>
           </div>
         </div>
 

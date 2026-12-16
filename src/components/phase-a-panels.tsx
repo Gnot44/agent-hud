@@ -18,6 +18,7 @@ import {
   Upload,
 } from "lucide-react";
 import { buildCrossTeamHandoffBrief } from "@/lib/handoff-brief";
+import { fetchBotsCached, invalidateBotsCache } from "@/lib/bots-client-cache";
 import {
   DEPARTMENT_BLUEPRINTS,
   buildDepartmentConsultPrompt,
@@ -123,6 +124,38 @@ export function ChangesUndoPanel({
   const [undoState, setUndoState] = useState<
     Record<string, { ok: boolean; msg: string }>
   >({});
+  const [preferredMarketingBot, setPreferredMarketingBot] = useState("marketing-strategist");
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchBotsCached()
+      .then((data) => {
+        if (cancelled) return;
+        const list = Array.isArray(data.bots) ? data.bots : [];
+        const marketingSlugs: string[] = [];
+        for (const b of list) {
+          if (typeof b !== "object" || b === null) continue;
+          const obj = b as { slug?: string; team?: string; color?: string; hat?: string; skills?: unknown };
+          if (typeof obj.slug !== "string" || !obj.slug) continue;
+          const meta = resolveRosterTeamMeta({
+            slug: obj.slug,
+            team: typeof obj.team === "string" ? obj.team : undefined,
+            color: typeof obj.color === "string" ? obj.color : undefined,
+            hat: typeof obj.hat === "string" ? obj.hat : undefined,
+            skills: Array.isArray(obj.skills) ? (obj.skills as string[]) : undefined,
+          });
+          if (meta.team === "marketing") marketingSlugs.push(obj.slug);
+        }
+        const target = marketingSlugs.includes("marketing-strategist")
+          ? "marketing-strategist"
+          : (marketingSlugs[0] ?? "marketing-strategist");
+        setPreferredMarketingBot(target);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const fetchSnapshots = useCallback(async () => {
     setLoading(true);
@@ -348,10 +381,10 @@ export function ChangesUndoPanel({
                           window.dispatchEvent(
                             new CustomEvent("agent-hud:prefill-dispatch", {
                               detail: {
-                                target: "marketing-strategist",
+                                target: preferredMarketingBot,
                                 prompt: buildCrossTeamHandoffBrief({
                                   sourceLabel: `${snap.executor}${snap.bot_id ? "/" + snap.bot_id : ""}`,
-                                  targetBotSlug: "marketing-strategist",
+                                  targetBotSlug: preferredMarketingBot,
                                   projectName: snap.project_name,
                                   featureTitle: `${snap.project_name} (+${snap.lines_added}/-${snap.lines_deleted})`,
                                   technicalSummary:
@@ -449,7 +482,7 @@ const STUDIO_TABS: Array<{ key: StudioTab; label: string }> = [
   { key: "bots", label: "🤖 จัดการบอท" },
   { key: "architect", label: "🏛️ ออกแบบแผนกใหม่" },
   { key: "memory", label: "🧠 ความจำ & โมเดลหลัก" },
-  { key: "routines", label: "🏢 ตั้งเวลาอัตโนมัติ" },
+  { key: "routines", label: "⏰ ตั้งเวลาอัตโนมัติ" },
 ];
 
 const KNOWN_TEAM_IDS = new Set<string>([
@@ -476,6 +509,7 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
   const [presets, setPresets] = useState<PresetRow[]>([]);
   const [availableSkills, setAvailableSkills] = useState<unknown[]>([]);
   const [models, setModels] = useState<string[]>([]);
+  const [connectedProviders, setConnectedProviders] = useState<string[]>([]);
   const [scores, setScores] = useState<ScoreRow[]>([]);
   const [vaultConfigured, setVaultConfigured] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -494,7 +528,7 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
     name: "",
     description: "",
     working_dir: "",
-    model: "",
+    model: DEFAULT_LOCAL_MODEL,
     customModel: "",
     local_only: false,
     memory_policy: "persistent",
@@ -551,14 +585,13 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
   const loadAll = useCallback(async () => {
     setLoadError(null);
     try {
-      const [botsRes, modelsRes, scoresRes, vaultRes] = await Promise.all([
-        fetch("/api/bots", { cache: "no-store" }),
+      const [botsData, modelsRes, scoresRes, vaultRes] = await Promise.all([
+        fetchBotsCached(),
         fetch("/api/models", { cache: "no-store" }),
         fetch("/api/scores", { cache: "no-store" }),
         fetch("/api/vault/status", { cache: "no-store" }),
       ]);
-      const [botsData, modelsData, scoresData, vaultData] = await Promise.all([
-        readJson(botsRes),
+      const [modelsData, scoresData, vaultData] = await Promise.all([
         readJson(modelsRes),
         readJson(scoresRes),
         readJson(vaultRes),
@@ -591,6 +624,13 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
         }
       }
       setModels([...uniqueModels]);
+      if (Array.isArray(modelsData.connected_providers)) {
+        setConnectedProviders(
+          modelsData.connected_providers.filter(
+            (p): p is string => typeof p === "string" && p.length > 0
+          )
+        );
+      }
       const savedRoles = (modelsData.saved ?? modelsData.roles) as
         | Record<string, string>
         | undefined;
@@ -742,6 +782,7 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
         method: "DELETE",
       });
       if (res.ok) {
+        invalidateBotsCache();
         window.dispatchEvent(new Event("agent-hud:bots-updated"));
         void loadAll();
       } else {
@@ -791,10 +832,12 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
           team_label: form.teamLabel.trim() || undefined,
           hat: form.hat,
           color: form.color,
+          create_only: editingSlug === null,
         }),
       });
       const data = await readJson(res);
       if (res.ok) {
+        invalidateBotsCache();
         setFormMsg({
           ok: true,
           msg: editingSlug
@@ -1089,6 +1132,32 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
   const effectiveModel =
     form.model === "__custom__" ? form.customModel.trim() : form.model;
 
+  const connectedSet = useMemo(
+    () => new Set(connectedProviders.map((p) => p.toLowerCase())),
+    [connectedProviders]
+  );
+  const isModelProviderConnected = useCallback(
+    (modelId: string): boolean => {
+      if (!modelId) return true;
+      if (connectedSet.size === 0) return isLocalModelId(modelId);
+      const slash = modelId.indexOf("/");
+      const provider = (slash > 0 ? modelId.slice(0, slash) : modelId).toLowerCase();
+      return connectedSet.has(provider) || provider === "local";
+    },
+    [connectedSet]
+  );
+  const formatModelOptionLabel = useCallback(
+    (modelId: string): string => {
+      const ok = isModelProviderConnected(modelId);
+      return ok ? `🟢 ${modelId}` : `⚠️ ${modelId} (ยังไม่เชื่อม API Key)`;
+    },
+    [isModelProviderConnected]
+  );
+  const duplicateNewSlug =
+    editingSlug === null &&
+    form.slug.trim().length > 0 &&
+    bots.some((b) => b.slug === form.slug.trim());
+
   // Phase E: local-first model ordering — on-prem models (aiva/*, vllm/*,
   // ollama/*, local/*) always surface on top of the switcher.
   const sortedModels = useMemo(() => {
@@ -1189,6 +1258,12 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
               skills: Array.isArray(bot.skills) ? (bot.skills as string[]) : undefined,
             });
             const teamDisplay = getDepartmentTheme(meta.team);
+            // Task 1.3: honor the bot's explicit team_label over the slug-derived badge
+            const teamLabelOverride =
+              typeof bot.team_label === "string" && bot.team_label.trim()
+                ? bot.team_label.trim()
+                : "";
+            const teamPillText = teamLabelOverride || teamDisplay.badge;
             const botLocalOnly = bot.local_only === true || bot.localOnly === true;
             const isZeroMemory = bot.memory_policy === "zero_memory";
             const exclusiveSet = new Set(
@@ -1219,9 +1294,9 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
                       </span>
                       <span
                         className={`inline-flex items-center rounded border px-1 py-0.2 text-[9px] font-bold ${teamDisplay.pillCls}`}
-                        title={`ทีม: ${teamDisplay.badge}`}
+                        title={`ทีม: ${teamPillText}`}
                       >
-                        {teamDisplay.badge}
+                        {teamPillText}
                       </span>
                       <span className="rounded bg-slate-800/70 px-1 py-0.2 font-mono text-[9px] text-slate-400">
                         {meta.hat}
@@ -1290,7 +1365,7 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
                     >
                       {inlineOptions.map((m) => (
                         <option key={m} value={m}>
-                          {m}
+                          {formatModelOptionLabel(m)}
                         </option>
                       ))}
                     </select>
@@ -1395,7 +1470,7 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
                   <option value="">— model —</option>
                   {modelOptions.map((m) => (
                     <option key={m} value={m}>
-                      {m}
+                      {formatModelOptionLabel(m)}
                     </option>
                   ))}
                   <option value="__custom__">custom…</option>
@@ -1412,6 +1487,16 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
                 )}
               </div>
             </div>
+            {effectiveModel && !isModelProviderConnected(effectiveModel) && (
+              <div className="rounded border border-amber-500/40 bg-amber-950/40 px-2 py-1 text-[10px] text-amber-200">
+                ⚠️ Provider ของโมเดล <code>{effectiveModel}</code> ยังไม่ได้ผูก API Key ใน OpenCode — บอทจะรันไม่ผ่านจนกว่าจะตั้งค่าคีย์ หรือสลับไปใช้โมเดล 🟢
+              </div>
+            )}
+            {duplicateNewSlug && (
+              <div className="rounded border border-amber-500/40 bg-amber-950/40 px-2 py-1 text-[10px] text-amber-200">
+                ⚠️ มีบอท <code>@{form.slug.trim()}</code> อยู่ในระบบแล้ว — กดปุ่ม ✏️ Edit บนการ์ดบอทเพื่อแก้ไข หรือตั้ง slug ใหม่เพื่อไม่ให้ทับบอทเดิม
+              </div>
+            )}
             <input
               className={INPUT_CLS}
               placeholder="Description (สรุปสั้น ๆ ที่แสดงบนการ์ดบอท)"
@@ -1496,7 +1581,7 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
                 <input
                   type="color"
                   aria-label="สีตัวละคร 3D ของบอท"
-                  value={form.color}
+                  value={/^#[0-9a-fA-F]{6}$/.test(form.color) ? form.color : "#34d399"}
                   onChange={(e) =>
                     setForm((f) => ({ ...f, color: e.target.value }))
                   }

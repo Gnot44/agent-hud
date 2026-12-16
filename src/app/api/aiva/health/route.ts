@@ -71,6 +71,12 @@ export async function POST(req: NextRequest) {
   const now = new Date().toISOString();
   const existing = readAivaMetrics(db);
   if (body.test_url) {
+    if (!process.env.VITEST && process.env.NODE_ENV !== "test") {
+      return NextResponse.json(
+        { error: "test_url_forbidden_outside_test" },
+        { status: 403 }
+      );
+    }
     try {
       const parsedTest = new URL(body.test_url);
       if (

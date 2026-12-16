@@ -373,7 +373,7 @@ export function RoutinesPanel() {
                 onChange={(e) =>
                   setForm((f) => ({ ...f, working_dir: e.target.value }))
                 }
-                placeholder="D:\Pro-manage\..."
+                placeholder="D:\workspace\my-project"
                 className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-normal text-slate-100 outline-none focus:border-cyan-500"
               />
             </label>

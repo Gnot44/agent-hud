@@ -18,6 +18,7 @@ param(
     [ValidateSet("Builder", "QA", "Critic")]
     [string]$Role = "Builder",
     [string]$HudUrl = $(if ($env:AGENT_HUD_URL) { $env:AGENT_HUD_URL } else { 'http://127.0.0.1:3000' }),
+    [string]$HudTaskId = "",
     [string]$CallerSource = "",
     [switch]$FreshSession,
     [switch]$DeletePromptFile,
@@ -97,7 +98,7 @@ function Read-BotDefinition([string]$BotFile) {
         engine_role  = ''
         model        = ''
         working_dir  = ''
-        local_only   = $false
+        local_only   = $true
         memory_policy = 'persistent'
         skills       = @()
         persona      = $persona
@@ -116,7 +117,7 @@ function Read-BotDefinition([string]$BotFile) {
             elseif ($key -eq 'engine_role') { $out.engine_role = $val }
             elseif ($key -eq 'model') { $out.model = $val }
             elseif ($key -eq 'working_dir') { $out.working_dir = $val }
-            elseif ($key -eq 'local_only') { $out.local_only = ($val -match '^(true|yes|1)$') }
+            elseif ($key -eq 'local_only') { $out.local_only = ($val -notmatch '^(?i)(false|no|0)$') }
             elseif ($key -eq 'memory_policy' -and $val) { $out.memory_policy = $val }
         }
     }
@@ -290,6 +291,7 @@ function Send-TurnSnapshot {
         }
         $snapBody = @{
             id            = [guid]::NewGuid().ToString()
+            task_id       = $(if ($HudTaskId) { $HudTaskId } else { $null })
             executor      = $Executor
             bot_id        = $(if ($BotId) { $BotId } else { $null })
             project_name  = $ProjectName
@@ -457,8 +459,8 @@ if (-not [string]::IsNullOrWhiteSpace($Bot)) {
         # local_only bots: local models only (aiva/* or local/*); reject cloud overrides
         $BotModelLocked = $true
         if (-not $explicitModel -and $botModel) { $Model = $botModel }
-        if ($Model -notmatch '^(aiva|local)/') {
-            Write-Host "[LOCAL-ONLY GUARD] Bot '$Bot' is local_only - cloud model '$Model' rejected (use an aiva/* or local/* model)." -ForegroundColor Red
+        if ($Model -notmatch '^(aiva|local|vllm|ollama)/') {
+            Write-Host "[LOCAL-ONLY GUARD] Bot '$Bot' is local_only - cloud model '$Model' rejected (use an aiva/*, vllm/*, ollama/*, or local/* model)." -ForegroundColor Red
             exit 2
         }
     } elseif (-not $explicitModel -and $botModel) {
@@ -481,6 +483,10 @@ $privKeywords = @('outlook-inbox.mjs', 'run-weekly-draft.mjs', 'aiva-edge-profil
 $privCfgCandidates = @()
 if ($env:AGENT_HUD_PRIVACY_CONFIG) { $privCfgCandidates += $env:AGENT_HUD_PRIVACY_CONFIG }
 $privCfgCandidates += (Join-Path $WorkingDirectory 'rules\privacy-config.json')
+$siblingHudCfg = Join-Path (Split-Path $PSScriptRoot -Parent) '..\agent-hud\rules\privacy-config.json'
+if (Test-Path -LiteralPath $siblingHudCfg) {
+    $privCfgCandidates += (Resolve-Path -LiteralPath $siblingHudCfg).Path
+}
 $privCfgCandidates += (Join-Path $HOME 'agent-hud\rules\privacy-config.json')
 $privCfgFile = $privCfgCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 if ($privCfgFile) {
@@ -654,6 +660,7 @@ try {
     if (-not $SkipHudGuardrail) {
         try {
             $checkBody = @{
+                task_id         = $(if ($HudTaskId) { $HudTaskId } else { $null })
                 title           = "AIVA $Role Task ($WorkingDirectory)"
                 command_payload = $SafePrompt
                 executor        = $HudExecutor

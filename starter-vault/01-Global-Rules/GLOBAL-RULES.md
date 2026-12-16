@@ -34,8 +34,18 @@ description: Global behavior rules shared by every AI agent and client.
 - Keep role boundaries clear when orchestrating multiple agents
   (PM / Builder / QA / Critic) — no overlapping ownership of the same files.
 
-## 4. Privacy
+## 4. Privacy & Confidential Airlock
 
 - Keep confidential business data out of prompts, logs, and version control.
 - Whitelist-only metadata capture for monitoring tools: no prompts, titles,
-  or raw payloads persisted for private projects.
+  or raw payloads persisted for private projects (`rules/privacy-config.json`).
+- **`[LOCAL-ONLY GUARD]`:** Bots marked `local_only: true` may only run on
+  on-premise/local models (`aiva/*`, `vllm/*`, `ollama/*`, `local/*`) and never
+  fail over to cloud providers (`exit 2`).
+- **`[CLOUD-LEAK AIRLOCK]` (`exit 5`):** Confidential `local_only: true` bots
+  and private workspaces cannot be invoked directly from Cloud AI IDEs so raw
+  `stdout` never enters external cloud context; dispatch them from Orbit Studio
+  (`127.0.0.1`) or a local OpenCode session instead.
+- **Strict Zero-Memory Auditors:** `QA`, `Critic`, and bots configured with
+  `memory_policy: zero_memory` run in isolated stateless sessions without
+  accumulating persistent memory files.

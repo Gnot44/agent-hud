@@ -93,7 +93,7 @@ export function ApprovalAlertBanner({
 
   // Trigger audio chime, Windows desktop notification & flashing tab title on new awaiting_approval task or AIVA error
   useEffect(() => {
-    const defaultTitle = "Agent Workshop 3D • Global-Rule HUD";
+    const defaultTitle = "Orbit Studio";
     if (pending.length === 0 && !showAivaChoiceBanner) {
       document.title = defaultTitle;
       return;
@@ -118,8 +118,8 @@ export function ApprovalAlertBanner({
         }
       }
       document.title = isErr
-        ? "⚠ [AIVA ERROR] Agent Workshop 3D"
-        : "🔌 [AIVA OFFLINE] Agent Workshop 3D";
+        ? "⚠ [AIVA ERROR] Orbit Studio"
+        : "🔌 [AIVA OFFLINE] Orbit Studio";
       return () => {
         document.title = defaultTitle;
       };
@@ -154,7 +154,7 @@ export function ApprovalAlertBanner({
       toggle = !toggle;
       document.title = toggle
         ? `🔔 เปิด Antigravity กด Allow!`
-        : `⚠ [ALLOW] Agent Workshop 3D`;
+        : `⚠ [ALLOW] Orbit Studio`;
     }, 1200);
 
     return () => {
