@@ -44,6 +44,21 @@ built-in `node:sqlite` (WAL)**.
   and individual bots between local on-prem models (`aiva/*`, `vllm/*`) and cloud
   providers (`Google Gemini`, `OpenRouter`), while strictly locking confidential
   `local_only: true` bots to on-prem models only.
+- **Streamlined Dual-Mode HUD (Phase F)** — `📡 Monitor` (3D stage + work-order
+  timeline + dispatch terminal) and `🏢 Team & Bots` (compact 3D + 4-tab Bot Studio:
+  Roster / Department Architect / Memory & Core Models / Routines), with a
+  human-readable **Active Workers Bar** (idle bots hidden, raw stdout never
+  surfaced, `🔒 Metadata-Only` redaction on private projects), full `✏️ Edit Bot`
+  CRUD (persona, skills, team, hat, color, memory policy), per-bot **exclusive
+  skills** auto-discovered from `<bot>/skills/<skill>/SKILL.md`, and **universal
+  multi-department handoff** clauses (Marketing / Office / Engineering / QA /
+  Other — always Draft-Only).
+- **[CLOUD-LEAK AIRLOCK]** — `invoke-aiva.ps1` refuses to run `local_only` bots or
+  `private_projects` contexts when a Cloud AI IDE (Antigravity / Claude / Codex /
+  Cursor / language servers) is an ancestor process: up to 6 `Win32_Process` hops
+  are inspected and the script `exit 5`s before `opencode-cli.exe` ever spawns,
+  while local OpenCode Desktop (AIVA Chief) and HUD `LocalHud` dispatches remain
+  fully air-gapped.
 
 ## Architecture
 
@@ -143,6 +158,10 @@ npm test           # Vitest only
 
 - All state-mutating POST routes are local-only and CSRF-guarded
   (`verifyLocalMutationRequest`).
+- The **Cloud-Leak Airlock** in `starter-vault/bin/invoke-aiva.ps1` blocks private
+  contexts (`local_only` bots + `rules/privacy-config.json` project/keyword
+  matches) when invoked under a Cloud AI IDE ancestor process, so confidential
+  stdout can never flow into a cloud model context.
 - The OpenCode Desktop poller opens its database strictly read-only and never
   terminates Desktop daemons.
 - The vault template ships a pre-commit secret scanner (`.githooks/`); enable

@@ -18,6 +18,7 @@ param(
     [ValidateSet("Builder", "QA", "Critic")]
     [string]$Role = "Builder",
     [string]$HudUrl = $(if ($env:AGENT_HUD_URL) { $env:AGENT_HUD_URL } else { 'http://127.0.0.1:3000' }),
+    [string]$CallerSource = "",
     [switch]$FreshSession,
     [switch]$DeletePromptFile,
     [switch]$SkipHudGuardrail
@@ -396,6 +397,7 @@ $botModel = ""
 $botLocalOnly = $false
 $botMemoryPolicy = "persistent"
 $botSkills = @()
+$botExclusiveSkillFiles = @()
 $personaBody = ""
 $BotModelLocked = $false
 
@@ -433,6 +435,19 @@ if (-not [string]::IsNullOrWhiteSpace($Bot)) {
     $botMemoryPolicy = $botDef.memory_policy
     $botSkills = @($botDef.skills)
     $personaBody = $botDef.persona
+    $botDirPath = Split-Path -Parent $botFile
+    $botExclusiveRoot = Join-Path $botDirPath 'skills'
+    if (Test-Path -LiteralPath $botExclusiveRoot) {
+        foreach ($skDir in @(Get-ChildItem -LiteralPath $botExclusiveRoot -Directory -ErrorAction SilentlyContinue)) {
+            $skMd = Join-Path $skDir.FullName 'SKILL.md'
+            if (Test-Path -LiteralPath $skMd -PathType Leaf) {
+                $botExclusiveSkillFiles += $skMd
+                if ($botSkills -notcontains $skDir.Name) {
+                    $botSkills += $skDir.Name
+                }
+            }
+        }
+    }
     # engine_role -> Role mapping (only QA/Critic may override; anything else runs as Builder)
     if ($botDef.engine_role -in @('QA', 'Critic')) { $Role = $botDef.engine_role } else { $Role = 'Builder' }
     if (-not $explicitWorkDir -and $botDef.working_dir -and (Test-Path -LiteralPath $botDef.working_dir)) {
@@ -460,8 +475,75 @@ $memFile = if ($Bot) {
 } else {
     Join-Path (Join-Path $HOME ".gemini\memory\projects\$safeProjSlug") 'builder-lessons.md'
 }
-# Confidential privacy boundary: local_only bots and office-ops contexts are Metadata-Only
-$isPrivateCtx = $botLocalOnly -or ($WorkingDirectory -match 'office-ops')
+# Confidential privacy boundary: local_only bots and configured private_projects are Metadata-Only
+$privProjects = @('office-ops')
+$privKeywords = @('outlook-inbox.mjs', 'run-weekly-draft.mjs', 'aiva-edge-profile')
+$privCfgCandidates = @()
+if ($env:AGENT_HUD_PRIVACY_CONFIG) { $privCfgCandidates += $env:AGENT_HUD_PRIVACY_CONFIG }
+$privCfgCandidates += (Join-Path $WorkingDirectory 'rules\privacy-config.json')
+$privCfgCandidates += (Join-Path $HOME 'agent-hud\rules\privacy-config.json')
+$privCfgFile = $privCfgCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+if ($privCfgFile) {
+    try {
+        $privCfg = Get-Content -LiteralPath $privCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($privCfg.private_projects) { $privProjects = @($privCfg.private_projects | ForEach-Object { ([string]$_).ToLower() }) }
+        if ($privCfg.private_path_keywords) { $privKeywords = @($privCfg.private_path_keywords | ForEach-Object { ([string]$_).ToLower() }) }
+    } catch {
+        # Keep default private markers when config is unreadable
+    }
+}
+$normSegments = @(($WorkingDirectory -replace '/', '\').ToLower().Split(@('\'), [System.StringSplitOptions]::RemoveEmptyEntries))
+$matchedPrivateProj = $false
+foreach ($pp in $privProjects) {
+    if ($pp -and ($normSegments -contains $pp)) { $matchedPrivateProj = $true; break }
+}
+if (-not $matchedPrivateProj) {
+    $lowerProbe = ("$WorkingDirectory $TaskPrompt").ToLower()
+    foreach ($kw in $privKeywords) {
+        if ($kw -and $lowerProbe.Contains($kw)) { $matchedPrivateProj = $true; break }
+    }
+}
+$isPrivateCtx = $botLocalOnly -or $matchedPrivateProj
+
+# --- [CLOUD-LEAK AIRLOCK] Block confidential local_only / private_projects stdout from Cloud AI callers ---
+if ($isPrivateCtx) {
+    $ancestors = @()
+    $curPid = $PID
+    for ($hop = 0; ($hop -lt 7) -and ($curPid -gt 0); $hop++) {
+        $procInfo = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $curPid" -ErrorAction SilentlyContinue
+        if (-not $procInfo) { break }
+        $ancestors += [pscustomobject]@{
+            Hop         = $hop
+            Pid         = [int]$procInfo.ProcessId
+            Name        = ([string]$procInfo.Name).Trim()
+            CommandLine = [string]$procInfo.CommandLine
+        }
+        $nextParent = [int]$procInfo.ParentProcessId
+        if ($nextParent -le 0 -or $nextParent -eq $curPid) { break }
+        $curPid = $nextParent
+    }
+    $fromOpenCodeLocal = $false
+    $fromCloudAiHost = $false
+    foreach ($anc in $ancestors) {
+        if ($anc.Hop -eq 0) { continue }
+        if ($anc.Name -match '^(?i)(OpenCode|opencode-cli)(\.exe)?$') {
+            $fromOpenCodeLocal = $true
+        }
+        if ($anc.Name -match '^(?i)(agy|antigravity.*|claude|codex|cursor|language_server_windows.*)(\.exe)?$') {
+            $fromCloudAiHost = $true
+        }
+    }
+    $hop1 = $ancestors | Where-Object { $_.Hop -eq 1 } | Select-Object -First 1
+    $fromLocalHudServer = ($CallerSource -eq 'LocalHud') -and $hop1 -and
+        ($hop1.Name -match '^(?i)node(\.exe)?$') -and
+        ($hop1.CommandLine -match '(?i)(next|start-server|run-hud)') -and
+        ($hop1.CommandLine -notmatch '(?i)(^|\s)(-e|--eval)(\s|$)')
+    if ($fromCloudAiHost -and (-not $fromOpenCodeLocal) -and (-not $fromLocalHudServer)) {
+        $targetDesc = if ($Bot) { "bot '$Bot' (local_only)" } else { "private project '$projName'" }
+        Write-Host "[CLOUD-LEAK AIRLOCK] Blocked: $targetDesc cannot be invoked directly by a Cloud AI IDE because stdout would flow into Cloud context. Dispatch @$Bot from Agent-HUD UI ($HudUrl) or OpenCode Desktop (AIVA Chief) instead." -ForegroundColor Red
+        exit 5
+    }
+}
 
 # --- ORCHESTRATOR FEEDBACK detection (raw prompt, BEFORE SafePrompt mangling) ---
 $isFeedback = $false
@@ -552,7 +634,8 @@ try {
         $inject = @()
         if ($Bot) {
             $skillList = if ($botSkills.Count -gt 0) { $botSkills -join ', ' } else { 'none' }
-            $inject += "[BOT PROFILE: $botName | Assigned Skills: $skillList] $personaBody"
+            $exclHint = if ($botExclusiveSkillFiles.Count -gt 0) { " | Bot-Exclusive Skill Files: " + ($botExclusiveSkillFiles -join '; ') } else { "" }
+            $inject += "[BOT PROFILE: $botName | Assigned Skills: $skillList$exclHint] $personaBody"
         }
         if (($Role -eq 'Builder') -and ($botMemoryPolicy -ne 'zero_memory') -and (Test-Path -LiteralPath $memFile)) {
             $memBytes = [System.IO.File]::ReadAllBytes($memFile)

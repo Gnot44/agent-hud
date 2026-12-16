@@ -4,7 +4,7 @@ import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { rejectIfLanRequest } from "@/lib/lan-auth";
 import { verifyLocalMutationRequest } from "@/lib/request-guard";
-import { scanForInjection } from "@/lib/bots";
+import { listBots, resolveBotsRoot, scanForInjection } from "@/lib/bots";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -73,6 +73,27 @@ function zeroMemoryDenied(role: unknown): NextResponse | null {
       { error: "Zero-memory role (qa/critic) has no memory files" },
       { status: 400 }
     );
+  }
+  return null;
+}
+
+/**
+ * Phase F: per-bot Zero-Memory lock — bots with `memory_policy: zero_memory`
+ * (e.g. auditor/QA presets) reject memory writes, matching the core QA/Critic
+ * Zero-Memory rule.
+ */
+function zeroMemoryBotDenied(slug: string): NextResponse | null {
+  try {
+    const { root } = resolveBotsRoot();
+    const bot = listBots(root).find((b) => b.slug === slug);
+    if (bot?.memory_policy === "zero_memory") {
+      return NextResponse.json(
+        { error: "Zero-memory bot has no memory files" },
+        { status: 400 }
+      );
+    }
+  } catch {
+    // Bots root unavailable: allow (file-level validation still applies)
   }
   return null;
 }
@@ -169,6 +190,11 @@ export async function POST(req: NextRequest) {
   const slug = validateSlug(String(body.slug ?? ""));
   if (!slug) {
     return NextResponse.json({ error: "Invalid slug" }, { status: 400 });
+  }
+
+  if (scope === "bot") {
+    const botDenied = zeroMemoryBotDenied(slug);
+    if (botDenied) return botDenied;
   }
 
   const file = resolveScopedFile(scope, slug);

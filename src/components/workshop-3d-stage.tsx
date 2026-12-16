@@ -1,12 +1,14 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ClipboardCheck, Cpu, Crown, Folder, Leaf, Lightbulb, Lock, RefreshCw, RotateCcw, ShieldAlert, Wrench } from "lucide-react";
+import { Cpu, Folder, Leaf, Lock, RefreshCw, RotateCcw, ShieldAlert } from "lucide-react";
 import type { AgentName, HudSnapshot } from "@/lib/types";
 import {
-  chiefProcessTagForActivity,
+  deriveActiveWorkers,
   deriveWorkshopState,
   processTagClass,
+  ROLE_LABELS,
+  type ActiveWorkerItem,
   type RosterBotInput,
   type TeamZoneId,
   type WorkshopMode,
@@ -31,6 +33,10 @@ interface Workshop3DStageProps {
   onSelectAgent: (agent: AgentName | null) => void;
   onRetryAiva?: () => Promise<void>;
   themeMode?: HudThemeMode;
+  /** Phase F: compact 260px stage for the Team & Bots studio view. */
+  compact?: boolean;
+  /** Phase F: wires the per-card Stop button to triggerAction(taskId, "kill"). */
+  onKillTask?: (taskId: string) => Promise<void>;
 }
 
 // Phase E: core zoom pills are static; custom-department pills are derived
@@ -119,12 +125,167 @@ function ModelScorePills({
   );
 }
 
+/**
+ * Phase F: Active Workers Bar card — header row (identity + badges + live
+ * timer) and the activity strip row (กำลังทำ: ... + progress pulse).
+ */
+function ActiveWorkerCard({
+  worker,
+  snapshot,
+  selected,
+  nowMs,
+  onSelect,
+  onRetryAiva,
+  onKillTask,
+}: {
+  worker: ActiveWorkerItem;
+  snapshot: HudSnapshot;
+  selected: boolean;
+  nowMs: number;
+  onSelect: () => void;
+  onRetryAiva?: () => Promise<void>;
+  onKillTask?: (taskId: string) => Promise<void>;
+}) {
+  const [retrying, setRetrying] = useState(false);
+  const [killing, setKilling] = useState(false);
+  const killTaskId = worker.killTaskId;
+  const elapsedSec =
+    worker.startedAt !== null
+      ? Math.max(0, Math.floor((nowMs - Date.parse(worker.startedAt)) / 1000))
+      : null;
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onSelect}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect();
+        }
+      }}
+      title={`Toggle filter: ${worker.displayName} tasks`}
+      className={`max-w-xl min-w-[260px] flex-1 cursor-pointer rounded-xl border p-2 text-left backdrop-blur-md transition-all ${
+        selected
+          ? "border-cyan-400 bg-slate-950/90 ring-1 ring-cyan-400/50"
+          : "border-slate-700/80 bg-slate-950/80 hover:border-cyan-500/60"
+      }`}
+    >
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span
+            className="h-2 w-2 shrink-0 rounded-full"
+            style={{ backgroundColor: worker.accentColor }}
+          />
+          <span className="truncate text-[11px] font-bold tracking-wide text-slate-100">
+            {worker.displayName}
+          </span>
+          <span className="shrink-0 text-[9px] text-slate-400">{worker.subtitle}</span>
+          <span className="shrink-0 rounded-full border border-slate-600/60 bg-slate-800/80 px-1.5 py-0.5 text-[8px] font-semibold text-slate-300">
+            {worker.teamBadge}
+          </span>
+          {worker.projectName && (
+            <span className="hidden shrink-0 items-center gap-0.5 rounded border border-cyan-500/40 bg-cyan-950/70 px-1 font-mono text-[8px] text-cyan-300 xl:inline-flex">
+              <Folder className="h-2.5 w-2.5" />
+              {worker.projectName}
+            </span>
+          )}
+          {worker.isPrivate && <Lock className="h-2.5 w-2.5 shrink-0 text-amber-300" />}
+          {worker.kind === "core" &&
+            (worker.role === "aiva" ||
+              worker.role === "aiva_qa" ||
+              worker.role === "aiva_critic") && (
+              <ModelScorePills snapshot={snapshot} role={worker.role} />
+            )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <span
+            className={`rounded border px-1 py-0.5 font-mono text-[8px] font-bold uppercase ${processTagClass(
+              worker.processTag
+            )}`}
+          >
+            {worker.processTag}
+          </span>
+          {elapsedSec !== null && (
+            <span className="rounded bg-slate-800/90 px-1 py-0.5 font-mono text-[8px] text-slate-300">
+              {elapsedSec}s
+            </span>
+          )}
+          {worker.status === "error" && onRetryAiva && (
+            <button
+              type="button"
+              disabled={retrying}
+              onClick={async (e) => {
+                e.stopPropagation();
+                setRetrying(true);
+                try {
+                  await onRetryAiva();
+                } finally {
+                  setRetrying(false);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+              }}
+              className="inline-flex items-center gap-0.5 rounded border border-slate-600/80 bg-slate-900/90 px-1 py-0.5 text-[9px] font-medium text-slate-200 hover:border-amber-400 hover:text-amber-200 disabled:opacity-50"
+              title="ทดสอบเชื่อมต่อ AIVA Server ตอนนี้"
+            >
+              <RefreshCw className={`h-2.5 w-2.5 ${retrying ? "animate-spin" : ""}`} />
+              Check
+            </button>
+          )}
+          {killTaskId && onKillTask && (
+            <button
+              type="button"
+              disabled={killing}
+              onClick={async (e) => {
+                e.stopPropagation();
+                setKilling(true);
+                try {
+                  await onKillTask(killTaskId);
+                } finally {
+                  setKilling(false);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+              }}
+              className="inline-flex items-center gap-0.5 rounded border border-rose-500/60 bg-rose-950/80 px-1 py-0.5 text-[9px] font-medium text-rose-200 hover:border-rose-400 disabled:opacity-50"
+              title="Force Kill งานที่กำลังรัน"
+            >
+              {killing ? "..." : "Stop"}
+            </button>
+          )}
+        </div>
+      </div>
+      <div
+        className="mt-1.5 rounded-md border-l-2 bg-slate-900/90 px-2 py-1"
+        style={{ borderLeftColor: worker.accentColor }}
+      >
+        <p className="truncate text-[10px] text-slate-200">
+          กำลังทำ: {worker.activityText}
+        </p>
+        {worker.status === "working" && (
+          <div className="mt-0.5 h-0.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full w-1/3 animate-pulse rounded-full"
+              style={{ backgroundColor: worker.accentColor }}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function Workshop3DStage({
   snapshot,
   selectedAgent,
   onSelectAgent,
   onRetryAiva,
   themeMode = "pastel",
+  compact = false,
+  onKillTask,
 }: Workshop3DStageProps) {
   const [ecoMode, setEcoMode] = useState(false);
   const [retryingAiva, setRetryingAiva] = useState(false);
@@ -144,6 +305,18 @@ export function Workshop3DStage({
     () => deriveWorkshopState(snapshot, customBots),
     [snapshot, customBots]
   );
+
+  // Phase F: Active Workers Bar — pure derivation, 0 timers when idle
+  const activeWorkers = useMemo(
+    () => deriveActiveWorkers(snapshot, sceneState),
+    [snapshot, sceneState]
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (activeWorkers.length === 0) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeWorkers.length]);
 
   // Idea B: Session Task Stats Summary (excluding internal bookkeeping noise)
   const stats = useMemo(() => {
@@ -287,13 +460,10 @@ export function Workshop3DStage({
       controllerRef.current?.setTeamFocus?.("all");
     }
   }, [teamZones, teamFocus]);
-  // Idle vs Active contrast: Antigravity counts as WORKING when it has a working status or an active tool
-  const agWorking =
-    sceneState.antigravityStatus === "working" || Boolean(sceneState.antigravityTool);
 
   return (
     <section
-      className={`relative h-[430px] w-full overflow-hidden rounded-xl border shadow-lg lg:h-[430px] ${
+      className={`relative ${compact ? "h-[260px]" : "h-[430px]"} w-full overflow-hidden rounded-xl border shadow-lg ${
         themeMode === "pastel"
           ? "border-[#D6CBB8] bg-[#EDE6DA] shadow-[0_8px_28px_rgba(148,128,100,0.14)]"
           : "border-slate-700/80 bg-[#0B101B] shadow-[0_0_40px_rgba(8,145,178,0.08)]"
@@ -439,352 +609,66 @@ export function Workshop3DStage({
         </button>
       </div>
 
-      {/* Bottom Overlay: Permanent 5-Engineer Status Strip (AG / Chief / Critic / QA / Builder) */}
-      <div className="absolute inset-x-3 bottom-3 flex items-stretch gap-1.5">
-        {/* Card #1: ANTIGRAVITY (IDE PM) */}
-        <button
-          type="button"
-          onClick={() =>
-            onSelectAgent(selectedAgent === "antigravity" ? null : "antigravity")
-          }
-          title="Toggle filter: Antigravity PM tasks"
-          className={`min-w-0 flex-1 rounded-xl border p-2 text-left backdrop-blur-md transition-all ${
-            selectedAgent === "antigravity"
-              ? "border-cyan-400 bg-slate-950/90 ring-1 ring-cyan-400/50"
-              : agWorking
-                ? "border-cyan-500/60 bg-slate-950/85"
-                : "border-slate-700/80 bg-slate-950/75 hover:border-cyan-500/60"
-          }`}
-        >
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="h-2 w-2 shrink-0 rounded-full bg-cyan-400" />
-              <span className="truncate text-[11px] font-bold tracking-wide text-cyan-200">
-                ANTIGRAVITY
+      {/* Phase F: Active Workers Bar — dynamic cards replace the 5 permanent status cards */}
+      {activeWorkers.length === 0 ? (
+        <div className="absolute bottom-3 left-3">
+          <div className="inline-flex items-center gap-2 rounded-lg border border-slate-700/80 bg-slate-950/85 px-3 py-1.5 text-[11px] font-semibold text-slate-200 backdrop-blur-md">
+            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+            พร้อมรับคำสั่ง • All Standby (5 Core + {rosterBots.length} Bots)
+            {sceneState.aivaConnState === "offline" && (
+              <span className="inline-flex items-center gap-1 text-slate-400">
+                • AIVA Offline
+                {onRetryAiva && (
+                  <button
+                    type="button"
+                    disabled={retryingAiva}
+                    onClick={async () => {
+                      setRetryingAiva(true);
+                      try {
+                        await onRetryAiva();
+                      } finally {
+                        setRetryingAiva(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-0.5 rounded border border-slate-600/80 bg-slate-900/90 px-1 py-0.5 text-[9px] font-medium text-slate-200 hover:border-amber-400 hover:text-amber-200 disabled:opacity-50"
+                    title="ทดสอบเชื่อมต่อ AIVA Server ตอนนี้"
+                  >
+                    <RefreshCw className={`h-2.5 w-2.5 ${retryingAiva ? "animate-spin" : ""}`} />
+                    Check
+                  </button>
+                )}
               </span>
-            </div>
-            <span
-              className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] uppercase ${
-                agWorking ? "bg-cyan-950/90 text-cyan-300" : "bg-slate-800/90 text-slate-400"
-              }`}
-            >
-              {agWorking
-                ? (sceneState.antigravityTool ?? sceneState.antigravityStatus)
-                : "IDLE"}
-            </span>
-          </div>
-          <p className="mt-0.5 truncate text-[10px] text-slate-300">
-            {sceneState.antigravitySpeech}
-          </p>
-        </button>
-
-        {/* Card #2: AIVA CHIEF (OpenCode Desktop PM — permanent 5th card) */}
-        <button
-          type="button"
-          onClick={() =>
-            onSelectAgent(selectedAgent === "aiva_chief" ? null : "aiva_chief")
-          }
-          title="Toggle filter: AIVA Chief (OpenCode Desktop) tasks"
-          className={`hidden min-w-0 flex-1 rounded-xl border p-2 text-left backdrop-blur-md transition-all md:block ${
-            sceneState.aivaChiefConnState === "offline"
-              ? "border-slate-700 bg-slate-950/80 opacity-80 hover:border-slate-500"
-              : sceneState.aivaChiefConnState === "error"
-                ? "border-rose-500/70 bg-rose-950/60"
-                : selectedAgent === "aiva_chief"
-                  ? "border-amber-400 bg-slate-950/90 ring-1 ring-amber-400/50"
-                  : sceneState.aivaChiefActive
-                    ? "border-cyan-500/60 bg-slate-950/85 hover:border-amber-400/70"
-                    : "border-slate-700/80 bg-slate-950/75 hover:border-amber-400/60"
-          }`}
-        >
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <Crown className="h-3 w-3 shrink-0 text-amber-300" />
-              <span className="truncate text-[11px] font-bold tracking-wide text-cyan-100">
-                AIVA CHIEF
-              </span>
-              {sceneState.aivaChiefProject && (
-                <span className="hidden items-center gap-0.5 rounded border border-cyan-500/40 bg-cyan-950/70 px-1 font-mono text-[9px] text-cyan-300 xl:inline-flex">
-                  <Folder className="h-2.5 w-2.5" />
-                  {sceneState.aivaChiefProject}
-                  {sceneState.aivaChiefPrivate && (
-                    <Lock className="h-2.5 w-2.5 text-amber-300" />
-                  )}
-                </span>
-              )}
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {sceneState.aivaChiefConnState === "offline" ? (
-                <span className="rounded bg-slate-700 px-1 py-0.5 font-mono text-[9px] font-bold uppercase text-slate-200">
-                  OFFLINE
-                </span>
-              ) : sceneState.aivaChiefConnState === "error" ? (
-                <span className="rounded bg-rose-600 px-1 py-0.5 font-mono text-[9px] font-bold uppercase text-white">
-                  CONN ERROR
-                </span>
-              ) : sceneState.aivaChiefActive ? (
-                <span
-                  className={`rounded border px-1 py-0.5 font-mono text-[9px] font-bold uppercase ${processTagClass(
-                    chiefProcessTagForActivity(sceneState.aivaChiefActivity)
-                  )}`}
-                  title={`OpenCode Desktop activity: ${sceneState.aivaChiefActivity ?? sceneState.aivaChiefStatus}${sceneState.aivaChiefPrivate ? " • Metadata-Only" : ""}`}
-                >
-                  {chiefProcessTagForActivity(sceneState.aivaChiefActivity)}
-                </span>
-              ) : (
-                <span className="rounded bg-slate-800/90 px-1 py-0.5 font-mono text-[9px] font-bold uppercase text-slate-400">
-                  IDLE
-                </span>
-              )}
-              {sceneState.aivaChiefAwaitingInput && (
-                <span className="animate-pulse rounded border border-amber-500/60 bg-amber-950/80 px-1 py-0.5 font-mono text-[9px] font-bold text-amber-200">
-                  INPUT
-                </span>
-              )}
-            </div>
-          </div>
-          <p
-            className={`mt-0.5 truncate text-[10px] ${
-              sceneState.aivaChiefConnState === "offline"
-                ? "text-slate-400"
-                : sceneState.aivaChiefActive
-                  ? "text-cyan-100/90"
-                  : "text-slate-300"
-            }`}
-          >
-            {sceneState.aivaChiefSpeech}
-          </p>
-        </button>
-
-        {/* AIVA #3 Critic (Violet / 2nd Opinion) */}
-        <button
-          type="button"
-          onClick={() =>
-            onSelectAgent(selectedAgent === "aiva_critic" ? null : "aiva_critic")
-          }
-          title="Toggle filter: AIVA Critic tasks"
-          className={`hidden min-w-0 flex-1 rounded-xl border p-2 text-left backdrop-blur-md transition-all md:block ${
-            sceneState.aivaCriticConnState === "offline"
-              ? "border-slate-700 bg-slate-950/80 opacity-80"
-              : sceneState.aivaCriticConnState === "error"
-                ? "border-rose-500/70 bg-rose-950/60"
-                : selectedAgent === "aiva_critic"
-                  ? "border-violet-400 bg-slate-950/90 ring-1 ring-violet-400/50"
-                  : sceneState.aivaCriticActive
-                    ? "border-violet-500/60 bg-slate-950/85 hover:border-violet-400"
-                    : "border-slate-700/80 bg-slate-950/75 hover:border-violet-500/60"
-          }`}
-        >
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <Lightbulb className="h-3 w-3 shrink-0 text-violet-400" />
-              <span className="truncate text-[11px] font-bold tracking-wide text-violet-200">
-                AIVA CRITIC
-              </span>
-              <ModelScorePills snapshot={snapshot} role="aiva_critic" />
-            </div>
-            <span
-              className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-bold uppercase ${
-                sceneState.aivaCriticConnState === "offline"
-                  ? "bg-slate-700 text-slate-300"
-                  : sceneState.aivaCriticConnState === "error"
-                    ? "bg-rose-600 text-white"
-                    : sceneState.aivaCriticActive
-                      ? "bg-violet-950/90 text-violet-300"
-                      : "bg-slate-800/90 text-slate-400"
-              }`}
-            >
-              {sceneState.aivaCriticConnState === "offline"
-                ? "OFFLINE"
-                : sceneState.aivaCriticConnState === "error"
-                  ? "CONN ERROR"
-                  : sceneState.aivaCriticActive
-                    ? (sceneState.aivaCriticTool ?? sceneState.aivaCriticStatus)
-                    : "IDLE"}
-            </span>
-          </div>
-          <p className="mt-0.5 truncate text-[10px] text-slate-300">
-            {sceneState.aivaCriticSpeech}
-          </p>
-        </button>
-
-        {/* AIVA #2 QA / Auditor */}
-        <button
-          type="button"
-          onClick={() =>
-            onSelectAgent(selectedAgent === "aiva_qa" ? null : "aiva_qa")
-          }
-          title="Toggle filter: AIVA QA tasks"
-          className={`hidden min-w-0 flex-1 rounded-xl border p-2 text-left backdrop-blur-md transition-all md:block ${
-            sceneState.aivaQaConnState === "offline"
-              ? "border-slate-700 bg-slate-950/80 opacity-80"
-              : sceneState.aivaQaConnState === "error"
-                ? "border-rose-500/70 bg-rose-950/60"
-                : selectedAgent === "aiva_qa"
-                ? "border-emerald-400 bg-slate-950/90 ring-1 ring-emerald-400/50"
-                : sceneState.aivaQaActive
-                  ? "border-emerald-500/60 bg-slate-950/85 hover:border-emerald-400"
-                  : "border-slate-700/80 bg-slate-950/75 hover:border-emerald-500/60"
-          }`}
-        >
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <ClipboardCheck className="h-3 w-3 shrink-0 text-emerald-400" />
-              <span className="truncate text-[11px] font-bold tracking-wide text-emerald-200">
-                AIVA QA
-              </span>
-              <ModelScorePills snapshot={snapshot} role="aiva_qa" />
-            </div>
-            <span
-              className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-bold uppercase ${
-                sceneState.aivaQaConnState === "offline"
-                  ? "bg-slate-700 text-slate-300"
-                  : sceneState.aivaQaConnState === "error"
-                    ? "bg-rose-600 text-white"
-                    : sceneState.aivaQaActive
-                      ? "bg-emerald-950/90 text-emerald-300"
-                      : "bg-slate-800/90 text-slate-400"
-              }`}
-            >
-              {sceneState.aivaQaConnState === "offline"
-                ? "OFFLINE"
-                : sceneState.aivaQaConnState === "error"
-                  ? "CONN ERROR"
-                  : sceneState.aivaQaActive
-                    ? (sceneState.aivaQaTool ?? sceneState.aivaQaStatus)
-                    : "IDLE"}
-            </span>
-          </div>
-          <p className="mt-0.5 truncate text-[10px] text-slate-300">
-            {sceneState.aivaQaSpeech}
-          </p>
-        </button>
-
-        {/* Slot #4: Zone B Builder (dedicated — never collides with Chief) + 1-Click Check AIVA */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => onSelectAgent(selectedAgent === "aiva" ? null : "aiva")}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              onSelectAgent(selectedAgent === "aiva" ? null : "aiva");
-            }
-          }}
-          title="Toggle filter: AIVA Builder tasks"
-          className={`min-w-0 flex-1 cursor-pointer rounded-xl border p-2 backdrop-blur-md transition-all ${
-            sceneState.aivaFallbackSolo
-              ? "border-cyan-500/70 bg-cyan-950/80"
-              : sceneState.aivaBuilderConnState === "error"
-                ? "border-rose-500 bg-rose-950/90 ring-1 ring-rose-500/60"
-                : sceneState.aivaBuilderConnState === "offline"
-                  ? "border-slate-600 bg-slate-950/85 opacity-90 hover:border-slate-400"
-                  : selectedAgent === "aiva"
-                    ? "border-amber-400 bg-slate-950/90 ring-1 ring-amber-400/50"
-                    : sceneState.aivaActive
-                      ? "border-amber-500/60 bg-slate-950/85 hover:border-amber-400"
-                      : "border-slate-700/80 bg-slate-950/75 hover:border-amber-500/60"
-          }`}
-        >
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex min-w-0 items-center gap-1.5 text-left">
-              {sceneState.aivaBuilderConnState === "error" ? (
-                <span className="h-2 w-2 shrink-0 animate-ping rounded-full bg-rose-500" />
-              ) : sceneState.aivaBuilderConnState === "offline" ? (
-                <span className="h-2 w-2 shrink-0 rounded-full bg-slate-500" />
-              ) : (
-                <Wrench className="h-3 w-3 shrink-0 text-amber-400" />
-              )}
-              <span
-                className={`truncate text-[11px] font-bold tracking-wide ${
-                  sceneState.aivaFallbackSolo
-                    ? "text-cyan-200"
-                    : sceneState.aivaBuilderConnState === "error"
-                      ? "text-rose-200"
-                      : sceneState.aivaBuilderConnState === "offline"
-                        ? "text-slate-300"
-                        : "text-amber-200"
-                }`}
+            )}
+            {selectedAgent && (
+              <button
+                type="button"
+                onClick={() => onSelectAgent(null)}
+                className="inline-flex items-center gap-1 rounded border border-cyan-500/50 bg-cyan-950/70 px-1.5 py-0.5 text-[9px] font-medium text-cyan-200 hover:border-cyan-400"
+                title="ล้างตัวกรองบทบาท"
               >
-                AIVA BUILDER
-              </span>
-              <span className="hidden truncate text-[9px] text-slate-400 xl:inline">
-                {sceneState.aivaFallbackSolo
-                  ? "• Solo Override"
-                  : sceneState.aivaBuilderConnState === "error"
-                    ? "• Connection Lost"
-                    : sceneState.aivaBuilderConnState === "offline"
-                      ? "• Offline"
-                      : sceneState.aivaPid
-                        ? `• PID ${sceneState.aivaPid}`
-                        : "• Heavy Fab"}
-              </span>
-              <ModelScorePills snapshot={snapshot} role="aiva" />
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {onRetryAiva && (
-                <button
-                  type="button"
-                  disabled={retryingAiva}
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    setRetryingAiva(true);
-                    try {
-                      await onRetryAiva();
-                    } finally {
-                      setRetryingAiva(false);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") e.stopPropagation();
-                  }}
-                  className="inline-flex items-center gap-1 rounded border border-slate-600/80 bg-slate-900/90 px-1.5 py-0.5 text-[9px] font-medium text-slate-200 hover:border-amber-400 hover:text-amber-200 disabled:opacity-50"
-                  title="ทดสอบเชื่อมต่อ AIVA Server ตอนนี้"
-                >
-                  <RefreshCw className={`h-2.5 w-2.5 ${retryingAiva ? "animate-spin" : ""}`} />
-                  Check
-                </button>
-              )}
-              <span
-                className={`rounded px-1 py-0.5 font-mono text-[9px] font-bold uppercase ${
-                  sceneState.aivaFallbackSolo
-                    ? "bg-cyan-700 text-white"
-                    : sceneState.aivaBuilderConnState === "error"
-                      ? "bg-rose-600 text-white"
-                      : sceneState.aivaBuilderConnState === "offline"
-                        ? "bg-slate-700 text-slate-200"
-                        : sceneState.aivaActive
-                          ? "bg-amber-950/90 text-amber-300"
-                          : "bg-slate-800/90 text-slate-400"
-                }`}
-              >
-                {sceneState.aivaFallbackSolo
-                  ? "SOLO MODE"
-                  : sceneState.aivaBuilderConnState === "error"
-                    ? "CONN ERROR"
-                    : sceneState.aivaBuilderConnState === "offline"
-                      ? "OFFLINE"
-                      : sceneState.aivaActive
-                        ? (sceneState.aivaTool ?? sceneState.aivaStatus)
-                        : "IDLE"}
-              </span>
-            </div>
+                Filter: {ROLE_LABELS[selectedAgent]} ×
+              </button>
+            )}
           </div>
-          <p
-            className={`mt-0.5 truncate text-[10px] ${
-              sceneState.aivaFallbackSolo
-                ? "text-cyan-100"
-                : sceneState.aivaBuilderConnState === "error"
-                  ? "text-rose-200"
-                  : sceneState.aivaBuilderConnState === "offline"
-                    ? "text-slate-400"
-                    : "text-slate-300"
-            }`}
-          >
-            {sceneState.aivaSpeech}
-          </p>
         </div>
-      </div>
+      ) : (
+        <div className="absolute inset-x-3 bottom-3 flex flex-wrap items-stretch gap-2">
+          {activeWorkers.map((worker) => (
+            <ActiveWorkerCard
+              key={worker.id}
+              worker={worker}
+              snapshot={snapshot}
+              selected={selectedAgent === worker.role}
+              nowMs={nowMs}
+              onSelect={() =>
+                onSelectAgent(selectedAgent === worker.role ? null : worker.role)
+              }
+              onRetryAiva={onRetryAiva}
+              onKillTask={onKillTask}
+            />
+          ))}
+        </div>
+      )}
 
       {/* Subtle Hint: dark void below the RAM/Eco/Reset controls — clear of the 3D room & wallboard */}
       <div className="pointer-events-none absolute top-12 right-3 hidden text-[10px] tracking-wide text-slate-500 xl:block">

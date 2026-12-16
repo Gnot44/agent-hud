@@ -42,6 +42,8 @@ export function inferBotTeam(input: { slug?: string; team?: string; skills?: str
   return "engineering";
 }
 
+export type BotMemoryPolicy = "persistent" | "capped" | "zero_memory";
+
 export interface PresetBot {
   slug: string;
   name: string;
@@ -52,6 +54,8 @@ export interface PresetBot {
   team: BotTeamId;
   color: string;
   hat: BotHatStyle;
+  /** Phase F: auditor/QA presets default to zero-memory (no accumulated lessons). */
+  memoryPolicy?: BotMemoryPolicy;
 }
 
 export const PRESET_BOTS: PresetBot[] = [
@@ -76,6 +80,7 @@ export const PRESET_BOTS: PresetBot[] = [
     team: "engineering",
     color: "#2dd4bf",
     hat: "glasses",
+    memoryPolicy: "zero_memory",
   },
   {
     slug: "ux-strategist",
@@ -98,6 +103,7 @@ export const PRESET_BOTS: PresetBot[] = [
     team: "engineering",
     color: "#2dd4bf",
     hat: "glasses",
+    memoryPolicy: "zero_memory",
   },
   {
     slug: "iot-network-sre",
@@ -312,6 +318,8 @@ export function buildBotMarkdown(fields: {
   color?: string;
   hat?: string;
   localOnly?: boolean;
+  /** Phase F: unmanaged scalar keys (icon, engine_role, ...) preserved across edits. */
+  extraFrontmatter?: Record<string, string>;
 }): string {
   const lines: string[] = ["---"];
   if (fields.slug) lines.push(`slug: ${fields.slug}`);
@@ -320,6 +328,11 @@ export function buildBotMarkdown(fields: {
   if (fields.model) lines.push(`model: ${fields.model}`);
   if (fields.workingDir) lines.push(`working_dir: ${fields.workingDir}`);
   lines.push(`local_only: ${fields.localOnly === false ? "false" : "true"}`);
+  if (fields.extraFrontmatter) {
+    for (const [key, value] of Object.entries(fields.extraFrontmatter)) {
+      lines.push(`${key}: ${value}`);
+    }
+  }
   if (fields.team) lines.push(`team: ${fields.team}`);
   if (fields.teamLabel) lines.push(`team_label: ${fields.teamLabel}`);
   if (fields.color) lines.push(`color: ${fields.color}`);
@@ -377,11 +390,87 @@ export interface BotSummary {
   working_dir: string;
   memory_policy: string;
   skills: string[];
+  /** Phase F: full markdown persona body (everything after the frontmatter). */
+  persona: string;
+  /** Phase F: skills discovered under `<slug>/skills/<skill>/SKILL.md` (exclusive to this bot). */
+  exclusive_skills: string[];
   updatedAt: string;
+}
+
+/** Frontmatter keys managed by the structured UI form — extra keys survive edits. */
+const MANAGED_FRONTMATTER_KEYS = new Set([
+  "slug",
+  "name",
+  "description",
+  "model",
+  "working_dir",
+  "local_only",
+  "team",
+  "team_label",
+  "color",
+  "hat",
+  "memory_policy",
+  "skills",
+]);
+
+/**
+ * Phase F: collects scalar frontmatter keys NOT managed by the UI form
+ * (e.g. `icon`, `engine_role`) so `POST /api/bots` edits never drop them.
+ */
+export function extractExtraBotFrontmatter(
+  front: Record<string, string | string[] | undefined>
+): Record<string, string> {
+  const extra: Record<string, string> = {};
+  for (const [key, value] of Object.entries(front)) {
+    if (MANAGED_FRONTMATTER_KEYS.has(key)) continue;
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (trimmed !== "") extra[key] = trimmed;
+  }
+  return extra;
+}
+
+/**
+ * Phase F: surgically updates or inserts the `model:` key inside a bot.md
+ * frontmatter block. All other keys (comments, lists, `local_only`, `team`,
+ * `skills`) and the entire markdown body stay byte-preserved.
+ */
+export function updateBotMarkdownModel(content: string, model: string): string {
+  const match = content.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)(\r?\n?[\s\S]*)$/);
+  if (!match) return content;
+  const [, open, frontBlock, close, body] = match;
+  const lines = frontBlock.split(/\r?\n/);
+  const idx = lines.findIndex((line) => /^model:\s*/.test(line));
+  if (idx >= 0) {
+    lines[idx] = `model: ${model}`;
+  } else {
+    lines.push(`model: ${model}`);
+  }
+  return `${open}${lines.join("\n")}${close}${body}`;
 }
 
 function frontScalar(value: string | string[] | undefined, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
+}
+
+/** Phase F: discovers `<botDir>/skills/<skill-slug>/SKILL.md` — exclusive to this bot. */
+function listExclusiveSkills(botDir: string): string[] {
+  const skillsDir = path.join(botDir, "skills");
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(skillsDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const skills: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
+    if (fs.existsSync(path.join(skillsDir, entry.name, "SKILL.md"))) {
+      skills.push(entry.name);
+    }
+  }
+  return skills.sort();
 }
 
 export function listBots(root: string): BotSummary[] {
@@ -394,13 +483,21 @@ export function listBots(root: string): BotSummary[] {
   const bots: BotSummary[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
-    const botFile = path.join(root, entry.name, "bot.md");
+    const botDir = path.join(root, entry.name);
+    const botFile = path.join(botDir, "bot.md");
     if (!fs.existsSync(botFile)) continue;
     try {
       const stat = fs.statSync(botFile);
-      const { front } = parseBotMarkdown(fs.readFileSync(botFile, "utf-8"));
+      const { front, body } = parseBotMarkdown(fs.readFileSync(botFile, "utf-8"));
       const localOnly = frontScalar(front.local_only, "true").toLowerCase() !== "false";
-      const skills = Array.isArray(front.skills) ? front.skills : [];
+      const frontSkills = Array.isArray(front.skills) ? front.skills : [];
+      const exclusiveSkills = listExclusiveSkills(botDir);
+      // Bot-exclusive skills merge into `skills` (deduplicated) so they appear on
+      // this bot's UI card and Edit checkboxes without polluting other bots.
+      const skills = [...frontSkills];
+      for (const s of exclusiveSkills) {
+        if (!skills.includes(s)) skills.push(s);
+      }
       const team = inferBotTeam({
         slug: entry.name,
         team: typeof front.team === "string" ? front.team : undefined,
@@ -427,6 +524,8 @@ export function listBots(root: string): BotSummary[] {
         working_dir: frontScalar(front.working_dir),
         memory_policy: frontScalar(front.memory_policy, "persistent"),
         skills,
+        persona: body.trim(),
+        exclusive_skills: exclusiveSkills,
         updatedAt: stat.mtime.toISOString(),
       });
     } catch {
@@ -436,8 +535,10 @@ export function listBots(root: string): BotSummary[] {
   return bots.sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
-export function listAvailableSkills(vaultHome: string | null): string[] {
-  if (!vaultHome) return [];
+export function listAvailableSkills(
+  vaultHome: string | null,
+  extraRoots?: string[]
+): string[] {
   const skills = new Set<string>();
   const walk = (dir: string, depth: number): void => {
     if (depth > 3) return;
@@ -458,8 +559,22 @@ export function listAvailableSkills(vaultHome: string | null): string[] {
       walk(full, depth + 1);
     }
   };
-  for (const dir of ["02-Custom-Skills", "03-Shared-Skills"]) {
-    walk(path.join(vaultHome, dir), 1);
+  if (vaultHome) {
+    for (const dir of ["02-Custom-Skills", "03-Shared-Skills"]) {
+      walk(path.join(vaultHome, dir), 1);
+    }
+  }
+  // Phase F: CLI-installed skills live in user home roots — scanned only outside
+  // Vitest so isolated unit tests stay 100% deterministic.
+  const homeRoots = [
+    path.join(os.homedir(), ".agents", "skills"),
+    path.join(os.homedir(), ".gemini", "config", "skills"),
+    path.join(os.homedir(), ".config", "opencode", "skills"),
+  ];
+  if (!process.env.VITEST) {
+    for (const root of [...homeRoots, ...(extraRoots ?? [])]) walk(root, 1);
+  } else {
+    for (const root of extraRoots ?? []) walk(root, 1);
   }
   return [...skills].sort();
 }

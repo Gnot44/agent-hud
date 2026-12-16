@@ -27,21 +27,18 @@ import {
   ROLE_BADGE_CLASS,
   ROLE_LABELS,
 } from "@/lib/workshop-state";
-import { BotsMemoryPanel, ChangesUndoPanel } from "@/components/phase-a-panels";
-import { RoutinesPanel } from "@/components/routines-panel";
+import { ChangesUndoPanel } from "@/components/phase-a-panels";
 
 interface WaterfallTimelineProps {
   tasks: AgentTask[];
   selectedAgent?: string | null;
 }
 
-type TimelineTab = "orders" | "changes" | "bots" | "routines";
+type TimelineTab = "orders" | "changes";
 
 const TIMELINE_TABS: Array<{ key: TimelineTab; label: string }> = [
-  { key: "orders", label: "Orders" },
-  { key: "changes", label: "Changes & Undo" },
-  { key: "bots", label: "Bots & Memory" },
-  { key: "routines", label: "Routines" },
+  { key: "orders", label: "📋 Work Orders" },
+  { key: "changes", label: "🔄 Changes & Undo" },
 ];
 
 const NOISE_TITLES = new Set([
@@ -158,7 +155,7 @@ export function WaterfallTimeline({ tasks, selectedAgent }: WaterfallTimelinePro
         )}
       </div>
 
-      {/* 3-tab pill switcher */}
+      {/* Phase F: 2-tab switcher — Bots moved to Team Bots Studio, Routines to its own section */}
       <div className="mb-2 flex shrink-0 gap-1">
         {TIMELINE_TABS.map(({ key, label }) => (
           <button
@@ -177,18 +174,15 @@ export function WaterfallTimeline({ tasks, selectedAgent }: WaterfallTimelinePro
       </div>
 
       {tab === "changes" && <ChangesUndoPanel selectedAgent={selectedAgent} />}
-      {tab === "bots" && <BotsMemoryPanel />}
-      {tab === "routines" && <RoutinesPanel />}
 
       {tab === "orders" && (
       <>
-      {/* 1-line Live Process strip */}
+      {/* Phase F: 1-line status strip (no redundant "กำลังทำ" — Active Workers Bar owns that) */}
       <div className="mb-2 shrink-0 truncate rounded-md border border-slate-800 bg-slate-900/70 px-2 py-1 text-[10px] font-semibold">
         {liveTask ? (
           <span className="inline-flex items-center gap-1.5 text-cyan-300">
             <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400" />
-            กำลังทำ: [{ROLE_LABELS[liveTask.executor]}] {liveTask.title} •{" "}
-            {getProcessTagForTask(liveTask)}
+            งาน Active: [{ROLE_LABELS[liveTask.executor]}] {liveTask.title}
           </span>
         ) : (
           <span className="text-emerald-300">

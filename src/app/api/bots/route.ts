@@ -9,6 +9,7 @@ import {
   resolveBotsRoot,
   parseBotMarkdown,
   buildBotMarkdown,
+  extractExtraBotFrontmatter,
   scanForInjection,
   safeBotDir,
   listBots,
@@ -17,6 +18,7 @@ import {
   removeWikiLink,
   resolveSlug,
 } from "@/lib/bots";
+import { upsertRoleConfig } from "@/lib/db";
 import { DEPARTMENT_BLUEPRINTS } from "@/lib/department-blueprints";
 import { isLocalModelId } from "@/lib/models-catalog";
 
@@ -33,6 +35,21 @@ export async function GET(req: NextRequest) {
   } catch {
     // Read-only listing still works below
   }
+
+  // Phase F: single-bot detail mode — `GET /api/bots?slug=<slug>` returns the
+  // full BotSummary (including the markdown `persona` body) for the Edit form.
+  const slugParam = req.nextUrl.searchParams.get("slug")?.trim() ?? "";
+  if (slugParam) {
+    if (!SLUG_RE.test(slugParam)) {
+      return NextResponse.json({ error: "invalid slug" }, { status: 400 });
+    }
+    const bot = listBots(root).find((b) => b.slug === slugParam);
+    if (!bot) {
+      return NextResponse.json({ error: "bot not found" }, { status: 404 });
+    }
+    return NextResponse.json({ bot });
+  }
+
   return NextResponse.json({
     mode,
     botsRoot: root,
@@ -146,6 +163,21 @@ export async function POST(req: NextRequest) {
   if (!dir) {
     return NextResponse.json({ error: "invalid slug (path traversal rejected)" }, { status: 400 });
   }
+  // Phase F: preserve unmanaged frontmatter scalars (icon, engine_role, ...) when
+  // editing an existing bot.md so the Edit round-trip never drops fields.
+  const botFile = path.join(dir, "bot.md");
+  const existed = fs.existsSync(botFile);
+  let extraFrontmatter: Record<string, string> | undefined;
+  if (existed) {
+    try {
+      const { front: existingFront } = parseBotMarkdown(
+        fs.readFileSync(botFile, "utf-8")
+      );
+      extraFrontmatter = extractExtraBotFrontmatter(existingFront);
+    } catch {
+      // Unreadable existing file: write without extras rather than fail
+    }
+  }
   const markdown = buildBotMarkdown({
     slug,
     name,
@@ -165,6 +197,7 @@ export async function POST(req: NextRequest) {
     color: typeof body.color === "string" ? body.color : undefined,
     hat: typeof body.hat === "string" ? body.hat : undefined,
     localOnly,
+    extraFrontmatter,
   });
   const markdownReasons = scanForInjection(markdown);
   if (markdownReasons.length > 0) {
@@ -172,12 +205,27 @@ export async function POST(req: NextRequest) {
   }
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "bot.md"), markdown, "utf-8");
+    fs.writeFileSync(botFile, markdown, "utf-8");
   } catch {
     return NextResponse.json({ error: "Failed to write bot.md" }, { status: 500 });
   }
   upsertWikiLink(vaultHome, slug, name);
-  return NextResponse.json({ ok: true, mode: "create", slug, name });
+  // Phase F 2-way sync: mirror the bot.md model into agent_role_configs['bot:<slug>'].
+  // Guarded so tests without an isolated AGENT_HUD_DB never touch data/agent_hud.db.
+  if (model && !(process.env.VITEST && !process.env.AGENT_HUD_DB)) {
+    try {
+      upsertRoleConfig(`bot:${slug}`, model);
+    } catch {
+      // Best-effort: bot.md is the source of truth; SQLite sync may lag
+    }
+  }
+  return NextResponse.json({
+    ok: true,
+    mode: existed ? "update" : "create",
+    updated: existed,
+    slug,
+    name,
+  });
 }
 
 export async function DELETE(req: NextRequest) {

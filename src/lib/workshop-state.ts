@@ -8,6 +8,8 @@ import type {
   ToolCategory,
 } from "./types";
 import { getDepartmentTheme, normalizeTeamId } from "./department-blueprints";
+import { isConfidentialTask } from "./voice-tts";
+import { isRedactedOrPrivateText } from "./handoff-brief";
 
 export type WorkshopMode =
   | "idle"
@@ -230,6 +232,44 @@ function latestActiveTool(
       (t.status === "running" || t.status === "awaiting_approval")
   );
   return running ? running.tool_category : null;
+}
+
+// Phase F: team keyword map (Thai + English) used to resolve the source team of
+// a `[ใบส่งมอบงานข้ามทีมจาก <source>]` handoff title when the source is not a
+// known roster bot — enables accurate multi-hop parcel flights (Eng ↪ Mkt ↪ Office).
+const HANDOFF_SOURCE_TEAM_KEYWORDS: Array<{ re: RegExp; team: RosterTeamId }> = [
+  { re: /market|การตลาด|คอนเทนต์|แคมเปญ|ครีเอทีฟ/i, team: "marketing" },
+  { re: /office|เลขานุการ|สำนักงาน|อีเมล|ปฏิทิน|Secretary/i, team: "office" },
+  { re: /accounting|บัญชี|ภาษี|ใบแจ้งหนี้|ต้นทุน|การเงิน|Finance/i, team: "accounting" },
+  { re: /sales|การขาย|ลูกค้าเป้าหมาย/i, team: "sales" },
+  { re: /engineering|วิศวกร|พัฒนา|โค้ด|Builder|QA|Test/i, team: "engineering" },
+  { re: /command|บัญชาการ|Strategy|Strategy|Chief|PM/i, team: "command" },
+];
+
+function resolveHandoffSourceTeam(
+  title: string,
+  rosterBots: RosterBotVisual[],
+  aivaWorking: boolean,
+  qaWorking: boolean
+): RosterTeamId {
+  const sourceMatch = title.match(/\[ใบส่งมอบงานข้ามทีมจาก ([^\]]+)\]/);
+  if (sourceMatch) {
+    const source = sourceMatch[1].trim().toLowerCase();
+    // 1) Roster bot name/slug match wins (exact department of the source bot)
+    for (const bot of rosterBots) {
+      const name = (bot.name ?? "").trim().toLowerCase();
+      if (name && (source.includes(name) || name.includes(source))) return bot.team;
+      if (source.includes(bot.slug.toLowerCase())) return bot.team;
+    }
+    // 2) Team keyword map (Thai + English)
+    for (const { re, team } of HANDOFF_SOURCE_TEAM_KEYWORDS) {
+      if (re.test(source)) return team;
+    }
+  }
+  // 3) Legacy D.2a heuristic fallback
+  return /builder|qa|พัฒนาเสร็จ|engineering/i.test(title) || aivaWorking || qaWorking
+    ? "engineering"
+    : "command";
 }
 
 export function deriveWorkshopState(
@@ -594,7 +634,9 @@ export function deriveWorkshopState(
     activeCustomBot.color = match?.color ?? "#10b981";
   }
 
-  // ── Cross-Team Delivery (D.2a): marketing/office bot receives handoff from engineering ──
+  // ── Cross-Team Delivery (D.2a + Phase F): any-department bot receives a handoff;
+  //    fromTeam is resolved from the `[ใบส่งมอบงานข้ามทีมจาก <source>]` title prefix
+  //    against the roster + team keywords so multi-hop chains animate accurately.
   let crossTeamDelivery: CrossTeamDeliveryState | null = null;
   const deliveryTask =
     botTasks
@@ -614,12 +656,12 @@ export function deriveWorkshopState(
       target.team === "office" ||
       /ใบส่งมอบงานข้ามทีม|Cross-Team Handoff/i.test(deliveryTask.title)
     ) {
-      const fromTeam: RosterTeamId =
-        /builder|qa|พัฒนาเสร็จ|engineering/i.test(deliveryTask.title) ||
-        aivaWorking ||
+      const fromTeam: RosterTeamId = resolveHandoffSourceTeam(
+        deliveryTask.title,
+        rosterBots,
+        aivaWorking,
         qaWorking
-          ? "engineering"
-          : "command";
+      );
       if (fromTeam !== target.team) {
         crossTeamDelivery = {
           active: true,
@@ -727,6 +769,421 @@ export function deriveWorkshopState(
     rosterBots,
     crossTeamDelivery,
   };
+}
+
+// ── Phase F: Active Workers Bar derivation (pure, client-safe) ──
+
+export interface ActiveWorkerItem {
+  id: string; // e.g. "bot:marketing-strategist" or "role:antigravity"
+  kind: "core" | "bot";
+  role: AgentName; // underlying executor/agent for click-to-filter
+  slug: string | null; // custom bot slug when kind === "bot"
+  displayName: string; // e.g. "Marketing Strategist" or "ANTIGRAVITY"
+  subtitle: string; // e.g. "@marketing-strategist" or "IDE PM"
+  team: RosterTeamId;
+  teamBadge: string; // e.g. "🩷 Marketing"
+  accentColor: string;
+  status: "working" | "awaiting_approval" | "awaiting_input" | "error";
+  processTag: string; // e.g. "BUILD", "PLAN", "QA AUDIT", "APPROVAL", "INPUT", "ERROR"
+  activityText: string; // plain human-readable explanation of current work
+  projectName: string | null;
+  isPrivate: boolean;
+  startedAt: string | null; // ISO timestamp for live elapsed timer
+  pid: number | null;
+  killTaskId: string | null; // set when a running local AIVA task has a killable PID
+  canRetryAiva: boolean; // true when an AIVA core role is in connState === "error"
+}
+
+// Raw stdout / bookkeeping patterns that must NEVER surface as worker activity.
+const RAW_STDOUT_RE = /^[A-Z0-9_]{4,}:\s*\S+/;
+const TASK_EXIT_RE = /^Task exited with code \d+/i;
+const MAX_ACTIVITY_LEN = 110;
+
+const PRIVATE_ACTIVITY = "🔒 Metadata-Only • กำลังประมวลผลคำสั่งในโปรเจกต์ลับ";
+const PRIVATE_CHIEF_ACTIVITY = "🔒 Metadata-Only • กำลังทำงานในโปรเจกต์ลับ";
+
+const AG_TOOL_THAI: Partial<Record<ToolCategory, string>> = {
+  plan: "กำลังวางแผนและวิเคราะห์โครงสร้าง",
+  file: "กำลังอ่านและแก้ไขไฟล์ในโปรเจกต์",
+  powershell: "กำลังรันคำสั่งตรวจสอบระบบ",
+  script: "กำลังรันคำสั่งตรวจสอบระบบ",
+};
+
+const ROLE_THAI_ACTIVITY: Record<AgentName, string> = {
+  antigravity: "กำลังประสานงานที่แท่นกลาง",
+  aiva: "กำลังเขียนโค้ดและประกอบฟีเจอร์",
+  aiva_chief: "กำลังทำงานบน OpenCode Desktop",
+  aiva_qa: "กำลังรันชุดทดสอบและตรวจรับคุณภาพ (Read-Only)",
+  aiva_critic: "กำลังวิเคราะห์สถาปัตยกรรมและให้มุมมองที่สอง",
+};
+
+const ROLE_SUBTITLES: Record<AgentName, string> = {
+  antigravity: "IDE PM",
+  aiva: "BUILDER",
+  aiva_chief: "OpenCode PM",
+  aiva_qa: "QA / AUDITOR",
+  aiva_critic: "CRITIC",
+};
+
+// Core roles map onto the 4 campus departments: PM/Chief/Critic -> Command,
+// Builder/QA -> Engineering (matches the 5-avatar choreography color scheme).
+const ROLE_TEAM: Record<AgentName, RosterTeamId> = {
+  antigravity: "command",
+  aiva_chief: "command",
+  aiva_critic: "command",
+  aiva: "engineering",
+  aiva_qa: "engineering",
+};
+
+/**
+ * Phase F: strips internal prefixes and rejects raw stdout dumps, bookkeeping
+ * noise, and decorative separators so worker cards only show human-readable text.
+ */
+export function humanizeWorkerActivity(
+  text: string | null | undefined
+): string | null {
+  if (typeof text !== "string") return null;
+  let t = text.trim();
+  if (!t) return null;
+  if (DECORATIVE_SPEECH_RE.test(t)) return null;
+  t = t.replace(/^@[\w-]+\s*/, "");
+  t = t.replace(/^\[BOT-[\w-]+\]\s*/i, "");
+  t = t.trim();
+  if (!t) return null;
+  if (NOISE_SPEECH.has(t.toLowerCase())) return null;
+  if (TASK_EXIT_RE.test(t)) return null;
+  if (RAW_STDOUT_RE.test(t)) return null;
+  t = t.replace(/\s+/g, " ").trim();
+  return t || null;
+}
+
+function freshSpeechFor(
+  telemetry: AgentTelemetry[],
+  agent: AgentName,
+  serverTime: string,
+  eventTypes: ReadonlyArray<AgentTelemetry["event_type"]> | null
+): string | null {
+  for (let i = telemetry.length - 1; i >= 0; i -= 1) {
+    const item = telemetry[i];
+    if (
+      (item.source_agent === agent || item.target_agent === agent) &&
+      isWithinTtl(item.created_at, serverTime, 20_000) &&
+      (!eventTypes || eventTypes.includes(item.event_type))
+    ) {
+      const summary = (item.speech_summary || "").trim();
+      if (summary) return summary;
+    }
+  }
+  return null;
+}
+
+function projectNameFromTask(
+  task: AgentTask,
+  telemetry: AgentTelemetry[]
+): string | null {
+  for (let i = telemetry.length - 1; i >= 0; i -= 1) {
+    const item = telemetry[i];
+    if (item.task_id === task.id) {
+      const pn = item.raw_payload?.project_name;
+      if (typeof pn === "string" && pn.trim()) return pn.trim();
+    }
+  }
+  const m = task.title.match(/^\[([^\]]+)\]/);
+  if (m && !/^\[BOT-/i.test(task.title) && !/^\[REDACTED/i.test(task.title)) {
+    return m[1];
+  }
+  return null;
+}
+
+/**
+ * Phase F: derives the Active Workers Bar cards from a HUD snapshot.
+ * Pure function — no DOM, no timers. Returns [] when everything is idle
+ * (stale stdout telemetry from completed tasks never spawns a card).
+ */
+export function deriveActiveWorkers(
+  snapshot: HudSnapshot,
+  sceneState?: WorkshopSceneState
+): ActiveWorkerItem[] {
+  const scene = sceneState ?? deriveWorkshopState(snapshot);
+  const workers: ActiveWorkerItem[] = [];
+  const byStartedDesc = (a: AgentTask, b: AgentTask) =>
+    (Date.parse(b.started_at) || 0) - (Date.parse(a.started_at) || 0);
+
+  // ── 1) Custom roster bots first (one card per unique bot_id) ──
+  const botTasks = snapshot.tasks.filter(
+    (t) => typeof t.bot_id === "string" && t.bot_id.length > 0
+  );
+  const seenBotSlugs = new Set<string>();
+  for (const t of [...botTasks].sort(byStartedDesc)) {
+    const slug = t.bot_id as string;
+    if (seenBotSlugs.has(slug)) continue;
+    seenBotSlugs.add(slug);
+    const tasksForBot = botTasks
+      .filter((b) => b.bot_id === slug)
+      .sort(byStartedDesc);
+    const activeTask =
+      tasksForBot.find(
+        (b) => b.status === "running" || b.status === "awaiting_approval"
+      ) ?? null;
+    const newest = tasksForBot[0] ?? null;
+    const recentlyEnded =
+      newest !== null &&
+      (newest.status === "failed" || newest.status === "rejected") &&
+      isWithinTtl(
+        newest.finished_at ?? newest.started_at,
+        snapshot.serverTime,
+        30_000
+      );
+    const sourceTask = activeTask ?? (recentlyEnded ? newest : null);
+    if (!sourceTask) continue;
+
+    const rosterMatch = scene.rosterBots.find((r) => r.slug === slug);
+    const meta = rosterMatch
+      ? {
+          team: rosterMatch.team,
+          color: rosterMatch.color,
+          teamLabel: rosterMatch.teamLabel,
+        }
+      : resolveRosterTeamMeta({ slug });
+    const status: ActiveWorkerItem["status"] = activeTask
+      ? activeTask.status === "awaiting_approval"
+        ? "awaiting_approval"
+        : "working"
+      : "error";
+    const isPrivate =
+      isConfidentialTask(sourceTask, snapshot) ||
+      isRedactedOrPrivateText(sourceTask.title);
+    const activityText = isPrivate
+      ? PRIVATE_ACTIVITY
+      : humanizeWorkerActivity(sourceTask.title) ??
+        `กำลังประมวลผลงานของบอท @${slug}`;
+    workers.push({
+      id: `bot:${slug}`,
+      kind: "bot",
+      role: sourceTask.executor,
+      slug,
+      displayName: rosterMatch?.name || slug,
+      subtitle: `@${slug}`,
+      team: meta.team,
+      teamBadge: getDepartmentTheme(meta.team).badge,
+      accentColor: meta.color,
+      status,
+      processTag:
+        status === "error"
+          ? "ERROR"
+          : status === "awaiting_approval"
+            ? "APPROVAL"
+            : sourceTask.executor === "aiva_qa"
+              ? "QA AUDIT"
+              : sourceTask.executor === "aiva_critic"
+                ? "CRITIC"
+                : sourceTask.executor === "aiva_chief"
+                  ? "CHIEF"
+                  : "BUILD",
+      activityText,
+      projectName: isPrivate ? null : projectNameFromTask(sourceTask, snapshot.telemetry),
+      isPrivate,
+      startedAt: sourceTask.started_at,
+      pid: sourceTask.pid,
+      killTaskId:
+        activeTask !== null &&
+        sourceTask.pid !== null &&
+        sourceTask.executor !== "aiva_chief"
+          ? sourceTask.id
+          : null,
+      canRetryAiva: false,
+    });
+  }
+
+  // ── 2) Core roles — exact 3-Clause Inclusion Rule ──
+  const CORE_ROLES: AgentName[] = [
+    "antigravity",
+    "aiva_chief",
+    "aiva_critic",
+    "aiva_qa",
+    "aiva",
+  ];
+  for (const role of CORE_ROLES) {
+    const hasBotActiveOnRole = snapshot.tasks.some(
+      (t) =>
+        t.executor === role &&
+        Boolean(t.bot_id) &&
+        (t.status === "running" || t.status === "awaiting_approval")
+    );
+    const uncoveredActive = snapshot.tasks
+      .filter(
+        (t) =>
+          t.executor === role &&
+          !t.bot_id &&
+          (t.status === "running" || t.status === "awaiting_approval")
+      )
+      .sort(byStartedDesc);
+    const hasUncoveredCoreTask = uncoveredActive.length > 0;
+    const newestUncovered = uncoveredActive[0] ?? null;
+    const hb = snapshot.heartbeats[role];
+    const roleHeartbeatActive =
+      role === "antigravity"
+        ? hb.status === "working" || hb.status === "awaiting_approval"
+        : role === "aiva_chief"
+          ? scene.aivaChiefActive
+          : role === "aiva_critic"
+            ? scene.aivaCriticActive || hb.status === "awaiting_approval"
+            : role === "aiva_qa"
+              ? scene.aivaQaActive || hb.status === "awaiting_approval"
+              : scene.aivaActive || hb.status === "awaiting_approval";
+    const roleConnError =
+      role === "antigravity"
+        ? false
+        : role === "aiva_chief"
+          ? scene.aivaChiefConnState === "error"
+          : role === "aiva_critic"
+            ? scene.aivaCriticConnState === "error"
+            : role === "aiva_qa"
+              ? scene.aivaQaConnState === "error"
+              : scene.aivaBuilderConnState === "error";
+    if (
+      !(
+        roleConnError ||
+        hasUncoveredCoreTask ||
+        (roleHeartbeatActive && !hasBotActiveOnRole)
+      )
+    ) {
+      continue;
+    }
+
+    const status: ActiveWorkerItem["status"] = roleConnError
+      ? "error"
+      : newestUncovered?.status === "awaiting_approval"
+        ? "awaiting_approval"
+        : role === "aiva_chief" && scene.aivaChiefAwaitingInput
+          ? "awaiting_input"
+          : "working";
+
+    const isPrivate =
+      newestUncovered !== null &&
+      (isConfidentialTask(newestUncovered, snapshot) ||
+        isRedactedOrPrivateText(newestUncovered.title));
+    const roleTool = latestActiveTool(snapshot.tasks, role, hb.metrics.active_tool);
+
+    let activityText: string;
+    if (role === "aiva_chief") {
+      if (scene.aivaChiefPrivate) {
+        activityText = scene.aivaChiefActivity
+          ? `🔒 Metadata-Only • ${scene.aivaChiefActivity}`
+          : PRIVATE_CHIEF_ACTIVITY;
+      } else if (scene.aivaChiefAwaitingInput) {
+        activityText = "รอการตอบกลับจากผู้ใช้บน OpenCode Desktop";
+      } else if (scene.aivaChiefActivity) {
+        activityText =
+          humanizeWorkerActivity(scene.aivaChiefActivity) ??
+          ROLE_THAI_ACTIVITY.aiva_chief;
+      } else if (newestUncovered) {
+        activityText =
+          humanizeWorkerActivity(newestUncovered.title)?.slice(0, MAX_ACTIVITY_LEN) ??
+          ROLE_THAI_ACTIVITY.aiva_chief;
+      } else {
+        activityText = ROLE_THAI_ACTIVITY.aiva_chief;
+      }
+    } else if (role === "antigravity") {
+      if (isPrivate) {
+        activityText = PRIVATE_ACTIVITY;
+      } else {
+        let text: string | null = null;
+        if (newestUncovered?.status === "awaiting_approval") {
+          text = humanizeWorkerActivity(newestUncovered.title);
+        }
+        if (!text) {
+          const inProgress = hb.metrics.mission_steps?.find(
+            (s) => s.status === "in_progress"
+          );
+          if (inProgress) text = humanizeWorkerActivity(inProgress.title);
+        }
+        if (!text && hb.metrics.mission_focus) {
+          text = humanizeWorkerActivity(hb.metrics.mission_focus);
+        }
+        if (!text && newestUncovered) {
+          text = humanizeWorkerActivity(newestUncovered.title);
+        }
+        if (!text) {
+          text = humanizeWorkerActivity(
+            freshSpeechFor(snapshot.telemetry, "antigravity", snapshot.serverTime, [
+              "dialogue",
+              "solo_work",
+            ])
+          );
+        }
+        if (!text) {
+          text = (roleTool && AG_TOOL_THAI[roleTool]) || ROLE_THAI_ACTIVITY.antigravity;
+        }
+        activityText = text;
+      }
+    } else {
+      if (roleConnError) {
+        activityText =
+          hb.metrics.last_error ?? "AIVA connection failed (ECONNRESET / Timeout)";
+      } else if (isPrivate) {
+        activityText = PRIVATE_ACTIVITY;
+      } else if (newestUncovered) {
+        activityText =
+          humanizeWorkerActivity(newestUncovered.title)?.slice(0, MAX_ACTIVITY_LEN) ??
+          ROLE_THAI_ACTIVITY[role];
+      } else {
+        activityText =
+          humanizeWorkerActivity(
+            freshSpeechFor(snapshot.telemetry, role, snapshot.serverTime, null)
+          ) ?? ROLE_THAI_ACTIVITY[role];
+      }
+    }
+
+    const processTag =
+      roleConnError
+        ? "ERROR"
+        : status === "awaiting_approval"
+          ? "APPROVAL"
+          : status === "awaiting_input"
+            ? "INPUT"
+            : role === "antigravity"
+              ? roleTool === "plan" || roleTool === "file"
+                ? "PLAN"
+                : "BUILD"
+              : role === "aiva_qa"
+                ? "QA AUDIT"
+                : role === "aiva_critic"
+                  ? "CRITIC"
+                  : role === "aiva_chief"
+                    ? "CHIEF"
+                    : "BUILD";
+
+    workers.push({
+      id: `role:${role}`,
+      kind: "core",
+      role,
+      slug: null,
+      displayName: ROLE_LABELS[role],
+      subtitle: ROLE_SUBTITLES[role],
+      team: ROLE_TEAM[role],
+      teamBadge: getDepartmentTheme(ROLE_TEAM[role]).badge,
+      accentColor: getDepartmentTheme(ROLE_TEAM[role]).color,
+      status,
+      processTag,
+      activityText,
+      projectName: isPrivate ? null : newestUncovered
+        ? projectNameFromTask(newestUncovered, snapshot.telemetry)
+        : null,
+      isPrivate,
+      startedAt: newestUncovered?.started_at ?? null,
+      pid: newestUncovered?.pid ?? null,
+      killTaskId:
+        newestUncovered !== null &&
+        newestUncovered.pid !== null &&
+        role !== "aiva_chief"
+          ? newestUncovered.id
+          : null,
+      canRetryAiva: roleConnError && role !== "antigravity" && role !== "aiva_chief",
+    });
+  }
+
+  return workers;
 }
 
 // ── Mission summary (shared by MissionStatusBar, Waterfall, Gate & Console) ──

@@ -97,6 +97,22 @@ export function getDb(dbPath?: string): DatabaseSync {
   return db;
 }
 
+/**
+ * Phase F: single shared helper for 2-way model sync — both `/api/models` and
+ * `/api/bots` upsert `agent_role_configs` through this so the `bot:<slug>` row
+ * and `bot.md` frontmatter `model:` never drift apart.
+ */
+export function upsertRoleConfig(roleKey: string, model: string, dbPath?: string): void {
+  const db = getDb(dbPath);
+  db.prepare(
+    `INSERT INTO agent_role_configs (role_key, model, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(role_key) DO UPDATE SET
+       model = excluded.model,
+       updated_at = excluded.updated_at`
+  ).run(roleKey, model, new Date().toISOString());
+}
+
 function mapTaskRow(row: Record<string, unknown>): AgentTask {
   return {
     id: String(row.id),

@@ -200,12 +200,16 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   }
 
   // Spawn invoke-aiva.ps1 with the clean prompt delivered over stdin.
+  // `-CallerSource LocalHud` lets the script's [CLOUD-LEAK AIRLOCK] trust this
+  // 127.0.0.1 HUD spawn while still blocking Cloud AI IDE ancestor processes.
   const args = [
     "-NoProfile",
     "-ExecutionPolicy",
     "Bypass",
     "-File",
     INVOKE_SCRIPT,
+    "-CallerSource",
+    "LocalHud",
     "-WorkingDirectory",
     workDir,
   ];

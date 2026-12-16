@@ -27,27 +27,48 @@ interface GuardrailGateProps {
   ) => Promise<void>;
 }
 
+/**
+ * Phase F: a guardrail task is "live" (worth surfacing as a top banner) when
+ * it is NOT the chief's own task and it is either awaiting approval or
+ * actively running with a real process / elevated risk. Finished, low-risk
+ * local tasks never light the banner.
+ */
+export function isLiveGuardrailTask(t: AgentTask): boolean {
+  return (
+    t.executor !== "aiva_chief" &&
+    (t.status === "awaiting_approval" ||
+      (t.status === "running" && (t.pid !== null || t.risk_level !== "low")))
+  );
+}
+
 export function GuardrailGate({ tasks, onAction }: GuardrailGateProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftPayload, setDraftPayload] = useState("");
+  // Phase F: live guardrail items by default; optional history toggle
+  const [showHistory, setShowHistory] = useState(false);
 
   // Monitor-Only: AIVA Chief (OpenCode Desktop) sessions are never gated/approved here —
-  // they surface as a soft amber INPUT NEEDED indicator on the 3D Stage instead.
-  const actionable = tasks.filter(
+  // they surface as a soft INPUT NEEDED indicator on the 3D Stage instead.
+  const liveTasks = tasks.filter(isLiveGuardrailTask);
+  const historyTasks = tasks.filter(
     (t) =>
       t.executor !== "aiva_chief" &&
-      (t.status === "awaiting_approval" ||
-        (t.status === "running" && t.pid !== null) ||
-        t.risk_level === "high" ||
-        t.risk_level === "medium")
+      (t.status === "completed" ||
+        t.status === "failed" ||
+        t.status === "killed" ||
+        t.status === "rejected") &&
+      (t.risk_level === "medium" || t.risk_level === "high")
   );
+  const visibleTasks = showHistory
+    ? [...liveTasks, ...historyTasks]
+    : liveTasks;
 
-  const pendingApprovals = actionable.filter(
+  const pendingApprovals = liveTasks.filter(
     (t) => t.status === "awaiting_approval"
   ).length;
 
   const gateTask =
-    actionable.find((t) => t.status === "awaiting_approval") ?? null;
+    visibleTasks.find((t) => t.status === "awaiting_approval") ?? null;
 
   return (
     <div className="flex h-full flex-col rounded-xl border border-slate-700/80 bg-[#0F1624] p-3 shadow-lg">
@@ -69,7 +90,7 @@ export function GuardrailGate({ tasks, onAction }: GuardrailGateProps) {
         >
           {pendingApprovals > 0
             ? `${pendingApprovals} NEED APPROVAL`
-            : `${actionable.length} FLAGGED`}
+            : `${visibleTasks.length} FLAGGED`}
         </span>
       </div>
 
@@ -100,7 +121,20 @@ export function GuardrailGate({ tasks, onAction }: GuardrailGateProps) {
           : "✓ ไม่มีคำสั่งค้างรออนุมัติ"}
       </div>
 
-      {actionable.length === 0 ? (
+      {/* Phase F: optional history toggle for finished medium/high-risk commands */}
+      {historyTasks.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setShowHistory((v) => !v)}
+          className="mb-2.5 inline-flex shrink-0 items-center gap-1 self-start rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-400 hover:border-slate-600 hover:text-slate-200"
+        >
+          {showHistory
+            ? "ซ่อนประวัติคำสั่งเสี่ยงที่จบแล้ว"
+            : `ดูประวัติคำสั่งเสี่ยงที่จบแล้ว (${historyTasks.length})`}
+        </button>
+      )}
+
+      {visibleTasks.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-950/15 p-4 text-center">
           <div className="flex h-11 w-11 items-center justify-center rounded-full border border-emerald-500/30 bg-emerald-950/60">
             <ShieldCheck className="h-6 w-6 text-emerald-400" />
@@ -116,7 +150,7 @@ export function GuardrailGate({ tasks, onAction }: GuardrailGateProps) {
         </div>
       ) : (
         <div className="flex-1 space-y-2.5 overflow-y-auto pr-1">
-          {actionable.slice(0, 8).map((task) => {
+          {visibleTasks.slice(0, 8).map((task) => {
             const isEditing = editingId === task.id;
             const isHigh = task.risk_level === "high";
             return (

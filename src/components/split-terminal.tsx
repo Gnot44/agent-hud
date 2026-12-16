@@ -1,7 +1,14 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CornerUpRight, Lock, Send, Terminal } from "lucide-react";
+import {
+  AlertTriangle,
+  CornerUpRight,
+  FolderOpen,
+  Lock,
+  Send,
+  Terminal,
+} from "lucide-react";
 import type { AgentName, AgentTelemetry } from "@/lib/types";
 import { buildCrossTeamHandoffBrief } from "@/lib/handoff-brief";
 import {
@@ -13,16 +20,34 @@ import {
   type MissionSummary,
 } from "@/lib/workshop-state";
 
+/** Phase F: prefill payload passed from page.tsx after a view-mode switch. */
+export interface DispatchPrefill {
+  target?: string;
+  prompt?: string;
+  nonce: number;
+}
+
 interface SplitTerminalProps {
   telemetry: AgentTelemetry[];
   summary: MissionSummary;
   selectedAgent?: AgentName | null;
+  prefill?: DispatchPrefill | null;
+  onConsumePrefill?: () => void;
 }
 
-type LogTab = "feed" | "clean" | "alerts" | "all";
+type LogTab = "feed" | "console";
+
+const WORKDIR_STORAGE_KEY = "agent_hud_dispatch_workdir";
 
 const FEED_EVENTS = new Set(["handoff", "dialogue", "rule_alert", "approval_req", "error"]);
 const BOOKKEEPING_NOISE = new Set(["update_steps", "update_focus", "manage_task", "send_message"]);
+
+/** Maps a core executor role to its bot-queue slug (for self-handoff fallback). */
+const EXECUTOR_BOT_SLUG: Partial<Record<AgentTelemetry["source_agent"], string>> = {
+  aiva: "builder",
+  aiva_qa: "qa",
+  aiva_critic: "critic",
+};
 
 function isTeamFeedEvent(item: AgentTelemetry): boolean {
   const summary = (item.speech_summary || "").trim();
@@ -106,8 +131,14 @@ function cleanCollectorNoise(text: string): string {
     .trim();
 }
 
-export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTerminalProps) {
-  const [tab, setTab] = useState<LogTab>("clean");
+export function SplitTerminal({
+  telemetry,
+  prefill,
+  onConsumePrefill,
+}: SplitTerminalProps) {
+  const [tab, setTab] = useState<LogTab>("feed");
+  const [consoleAlertsOnly, setConsoleAlertsOnly] = useState(false);
+  const [consoleRaw, setConsoleRaw] = useState(false);
 
   // @bot Quick Dispatch Bar state
   const [dispatchTarget, setDispatchTarget] = useState("builder");
@@ -115,7 +146,27 @@ export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTermin
   const [dispatchStatus, setDispatchStatus] = useState<string | null>(null);
   const [botChips, setBotChips] = useState<string[]>(["builder", "qa", "critic"]);
   const [preferredMarketingBot, setPreferredMarketingBot] = useState("marketing-strategist");
+  const [workingDir, setWorkingDir] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  // Phase F: persisted optional working dir for direct @bot dispatch
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(WORKDIR_STORAGE_KEY);
+      if (saved) setWorkingDir(saved);
+    } catch {
+      // localStorage unavailable (private mode) — keep empty
+    }
+  }, []);
+
+  const updateWorkingDir = (value: string) => {
+    setWorkingDir(value);
+    try {
+      window.localStorage.setItem(WORKDIR_STORAGE_KEY, value);
+    } catch {
+      // ignore persistence failure
+    }
+  };
 
   // Fetch registered bots on mount AND whenever the roster changes (agent-hud:bots-updated)
   const loadBots = useCallback(() => {
@@ -182,21 +233,35 @@ export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTermin
     return () => window.removeEventListener("agent-hud:bots-updated", onUpdate);
   }, [loadBots]);
 
+  const applyPrefill = useCallback(
+    (target?: string, prompt?: string) => {
+      const t = target?.trim() || preferredMarketingBot;
+      setBotChips((prev) => (prev.includes(t) ? prev : [...prev, t]));
+      setDispatchTarget(t);
+      setDispatchInput(prompt ?? "");
+      setDispatchStatus("✓ เตรียมใบส่งมอบงานข้ามทีมแล้ว — ตรวจสอบก่อนกด Send");
+      inputRef.current?.focus();
+    },
+    [preferredMarketingBot]
+  );
+
   // Cross-team handoff prefill from anywhere in the HUD (e.g. ChangesUndoPanel)
   useEffect(() => {
     const onPrefill = (ev: Event) => {
       const detail = (ev as CustomEvent<{ target?: string; prompt?: string }>).detail;
-      const target = detail?.target?.trim() || preferredMarketingBot;
-      const prompt = detail?.prompt ?? "";
-      setBotChips((prev) => (prev.includes(target) ? prev : [...prev, target]));
-      setDispatchTarget(target);
-      setDispatchInput(prompt);
-      setDispatchStatus("✓ เตรียมใบส่งมอบงานข้ามทีมแล้ว — ตรวจสอบก่อนกด Send");
-      inputRef.current?.focus();
+      applyPrefill(detail?.target, detail?.prompt);
     };
     window.addEventListener("agent-hud:prefill-dispatch", onPrefill);
     return () => window.removeEventListener("agent-hud:prefill-dispatch", onPrefill);
-  }, [preferredMarketingBot]);
+  }, [applyPrefill]);
+
+  // Phase F Review Focus #5: consume the prefill prop passed from page.tsx when
+  // this component remounts after a view-mode switch (zero lost handoff events).
+  useEffect(() => {
+    if (!prefill) return;
+    applyPrefill(prefill.target, prefill.prompt);
+    onConsumePrefill?.();
+  }, [prefill, applyPrefill, onConsumePrefill]);
 
   const sendDispatch = async () => {
     const text = dispatchInput.trim();
@@ -213,7 +278,11 @@ export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTermin
       const res = await fetch("/api/dispatch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target, prompt }),
+        body: JSON.stringify({
+          target,
+          prompt,
+          working_dir: workingDir.trim() || undefined,
+        }),
       });
       if (!res.ok) throw new Error(String(res.status));
       setDispatchStatus(`Dispatched to @${target} (isolated session)`);
@@ -223,12 +292,27 @@ export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTermin
     }
   };
 
-  // 1-Click Cross-Team Handoff: turn a telemetry row into a Product Handoff Brief
+  // Phase F: clicking a @bot chip rewrites the leading @slug of a handoff brief
+  const onChipClick = (slug: string) => {
+    setDispatchTarget(slug);
+    setDispatchInput((prev) => {
+      const m = prev.match(/^@([\w-]+)([\s\S]*)$/);
+      return m ? `@${slug}${m[2]}` : prev;
+    });
+  };
+
+  // 1-Click Cross-Team Handoff: turn a telemetry row into a Product Handoff Brief.
+  // Targets the currently selected dispatchTarget — falling back to the preferred
+  // marketing bot only when the selection points back at the source executor.
   const prefillHandoffFromTelemetry = useCallback(
     (item: AgentTelemetry) => {
       const isPrivateTel = item.raw_payload.is_private === true;
       const raw = item.raw_payload as Record<string, unknown>;
-      const target = preferredMarketingBot;
+      const executorSlug = EXECUTOR_BOT_SLUG[item.source_agent] ?? null;
+      let target = dispatchTarget;
+      if (executorSlug && dispatchTarget === executorSlug) {
+        target = preferredMarketingBot;
+      }
       const brief = buildCrossTeamHandoffBrief({
         sourceLabel: roleLabelOf(item.source_agent),
         targetBotSlug: target,
@@ -246,61 +330,18 @@ export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTermin
       setDispatchStatus("✓ เตรียมใบส่งมอบงานข้ามทีมแล้ว — ตรวจสอบก่อนกด Send");
       inputRef.current?.focus();
     },
-    [preferredMarketingBot]
+    [dispatchTarget, preferredMarketingBot]
   );
-
-  // Monitor-Only invariant: AIVA CHIEF (OpenCode Desktop PM) never awaits HUD approval —
-  // prefer the first non-Chief APPROVAL actor, else the first non-Chief actor, else null.
-  const approvalActor =
-    summary.activeActors.find((a) => a.agent !== "aiva_chief" && a.processTag === "APPROVAL") ??
-    summary.activeActors.find((a) => a.agent !== "aiva_chief") ??
-    null;
-  const nowActor = summary.activeActors[0] ?? null;
-
-  // Filter awareness: when a bottom-card agent filter is active, scope the pinned strip
-  // to that agent instead of the global "first active actor" view.
-  const filteredActor = selectedAgent
-    ? (summary.activeActors.find((a) => a.agent === selectedAgent) ?? null)
-    : null;
-
-  const nowStrip = selectedAgent
-    ? !filteredActor
-      ? {
-          cls: "border-emerald-500/40 bg-emerald-950/40 text-emerald-300",
-          text: `✓ [${ROLE_LABELS[selectedAgent]}] Idle — ไม่มีงานที่กำลังรัน`,
-        }
-      : filteredActor.agent !== "aiva_chief" && filteredActor.processTag === "APPROVAL"
-        ? {
-            cls: "animate-pulse border-rose-500/60 bg-rose-950/60 text-rose-200",
-            text: `⚠ รออนุมัติ: [${filteredActor.label}] ${filteredActor.summary}`,
-          }
-        : {
-            cls: "border-cyan-500/60 bg-cyan-950/60 text-cyan-200",
-            text: `● กำลังรัน: [${filteredActor.label}] ${filteredActor.processTag} — ${filteredActor.summary}`,
-          }
-    : summary.overallStatus === "awaiting_approval"
-      ? {
-          cls: "animate-pulse border-rose-500/60 bg-rose-950/60 text-rose-200",
-          text: `⚠ รออนุมัติ: [${approvalActor?.label ?? "AIVA BUILDER"}] ${approvalActor?.summary ?? summary.currentProcessLabel}`,
-        }
-      : summary.overallStatus === "in_progress"
-        ? {
-            cls: "border-cyan-500/60 bg-cyan-950/60 text-cyan-200",
-            text: nowActor
-              ? `● กำลังรัน: [${nowActor.label}] ${nowActor.processTag} — ${summary.currentProcessLabel}`
-              : `● กำลังรัน: ${summary.currentProcessLabel}`,
-          }
-        : {
-            cls: "border-emerald-500/40 bg-emerald-950/40 text-emerald-300",
-            text: "✓ Idle — ทุก process เสร็จสิ้น",
-          };
 
   const rows = useMemo(() => {
     const reversed = [...telemetry].reverse();
     if (tab === "feed") {
       return reversed.filter(isTeamFeedEvent);
     }
-    if (tab === "alerts") {
+    if (consoleRaw) {
+      return reversed;
+    }
+    if (consoleAlertsOnly) {
       return reversed.filter(
         (r) =>
           r.event_type === "rule_alert" ||
@@ -309,23 +350,20 @@ export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTermin
           Boolean(r.raw_payload.stderr)
       );
     }
-    if (tab === "clean") {
-      return reversed.filter((r) => {
-        const summary = (r.speech_summary || "").trim();
-        if (
-          summary.startsWith("[agent-hud] Watching transcript:") ||
-          summary === "update_steps" ||
-          summary === "update_focus" ||
-          summary === "manage_task" ||
-          summary === "send_message"
-        ) {
-          return false;
-        }
-        return true;
-      });
-    }
-    return reversed;
-  }, [telemetry, tab]);
+    return reversed.filter((r) => {
+      const summary = (r.speech_summary || "").trim();
+      if (
+        summary.startsWith("[agent-hud] Watching transcript:") ||
+        summary === "update_steps" ||
+        summary === "update_focus" ||
+        summary === "manage_task" ||
+        summary === "send_message"
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [telemetry, tab, consoleAlertsOnly, consoleRaw]);
 
   return (
     <div className="flex h-full flex-col rounded-xl border border-slate-700/80 bg-[#0B101B] p-3 shadow-lg">
@@ -335,13 +373,12 @@ export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTermin
           Live Console
         </h2>
 
+        {/* Phase F: 2 clear tabs — summary feed vs raw console */}
         <div className="inline-flex items-center rounded-md border border-slate-800 bg-slate-950 p-0.5 text-[10px]">
           {(
             [
-              ["feed", "Team Feed"],
-              ["clean", "Clean"],
-              ["alerts", "Alerts"],
-              ["all", "Raw All"],
+              ["feed", "💬 สรุปงาน & ส่งต่อ"],
+              ["console", ">_ ดู Log จริง"],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -350,33 +387,52 @@ export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTermin
               onClick={() => setTab(key)}
               className={`rounded px-2 py-0.5 font-semibold transition-colors ${
                 tab === key
-                  ? key === "alerts"
-                    ? "bg-rose-600 text-white"
-                    : "bg-cyan-600 text-white"
+                  ? "bg-cyan-600 text-white"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
               {label}
             </button>
           ))}
+          {tab === "console" && (
+            <span className="ml-1 inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setConsoleAlertsOnly((v) => !v)}
+                className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 font-semibold transition-colors ${
+                  consoleAlertsOnly
+                    ? "border-rose-500/60 bg-rose-950/70 text-rose-300"
+                    : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                }`}
+                title="แสดงเฉพาะ Alert / Approval / Error"
+              >
+                <AlertTriangle className="h-2.5 w-2.5" />
+                เฉพาะแจ้งเตือน/Error
+              </button>
+              <button
+                type="button"
+                onClick={() => setConsoleRaw((v) => !v)}
+                className={`rounded border px-1.5 py-0.5 font-mono font-semibold transition-colors ${
+                  consoleRaw
+                    ? "border-cyan-500/60 bg-cyan-950/70 text-cyan-300"
+                    : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                }`}
+                title="แสดงทุกเหตุการณ์แบบดิบ (รวม log_stream)"
+              >
+                Raw
+              </button>
+            </span>
+          )}
         </div>
-      </div>
-
-      {/* Pinned NOW EXECUTING strip */}
-      <div
-        className={`mb-2 shrink-0 truncate rounded-md border px-2 py-1 font-mono text-[10px] font-bold ${nowStrip.cls}`}
-        title={summary.currentProcessLabel}
-      >
-        {nowStrip.text}
       </div>
 
       <div className="flex-1 space-y-1.5 overflow-y-auto pr-1 font-mono text-[11px]">
         {rows.length === 0 ? (
           <div className="flex h-full items-center justify-center text-slate-500">
-            {tab === "alerts"
-              ? "ไม่มี Error หรือ Alert ในคิว"
-              : tab === "feed"
-                ? "ยังไม่มี Team Handoff / Dialogue ในคิว"
+            {tab === "feed"
+              ? "ยังไม่มี Team Handoff / Dialogue ในคิว"
+              : consoleAlertsOnly
+                ? "ไม่มี Error หรือ Alert ในคิว"
                 : "รอรับเหตุการณ์แบบ Real-Time..."}
           </div>
         ) : tab === "feed" ? (
@@ -459,9 +515,9 @@ export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTermin
             const rowTag = processTagForTelemetry(item);
             const cleanedOut =
               !isPrivateTel && item.raw_payload.stdout
-                ? tab === "clean"
-                  ? cleanCollectorNoise(item.raw_payload.stdout)
-                  : item.raw_payload.stdout
+                ? consoleRaw
+                  ? item.raw_payload.stdout
+                  : cleanCollectorNoise(item.raw_payload.stdout)
                 : "";
 
             const accentBorder = hasErr
@@ -560,7 +616,7 @@ export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTermin
             <button
               key={slug}
               type="button"
-              onClick={() => setDispatchTarget(slug)}
+              onClick={() => onChipClick(slug)}
               className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
                 dispatchTarget === slug
                   ? "border-cyan-400 bg-cyan-600 text-white"
@@ -592,6 +648,18 @@ export function SplitTerminal({ telemetry, summary, selectedAgent }: SplitTermin
             <Send className="h-3 w-3" />
             Send
           </button>
+        </div>
+        {/* Phase F: compact optional working-dir override for direct @bot dispatch */}
+        <div className="mt-1 flex items-center gap-1.5">
+          <FolderOpen className="h-3 w-3 shrink-0 text-slate-500" />
+          <input
+            name="quick-dispatch-workdir"
+            aria-label="Working Dir (ไม่บังคับ)"
+            value={workingDir}
+            onChange={(e) => updateWorkingDir(e.target.value)}
+            placeholder="📁 Working Dir (ไม่บังคับ — ใช้ไดเรกทอรีของบอท)"
+            className="min-w-0 flex-1 rounded-md border border-slate-800 bg-slate-950/70 px-2 py-0.5 font-mono text-[10px] text-slate-300 placeholder:text-slate-600 focus:border-cyan-500 focus:outline-none"
+          />
         </div>
         {dispatchStatus && (
           <div className="mt-1 truncate text-[10px] text-emerald-400">{dispatchStatus}</div>

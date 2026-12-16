@@ -9,6 +9,7 @@ import {
   Database,
   Loader2,
   Lock,
+  Pencil,
   Plus,
   RefreshCw,
   Save,
@@ -25,6 +26,7 @@ import {
   type RecommendedBotSpec,
 } from "@/lib/department-blueprints";
 import { DEFAULT_LOCAL_MODEL, isLocalModelId } from "@/lib/models-catalog";
+import { RoutinesPanel } from "@/components/routines-panel";
 import {
   resolveRosterTeamMeta,
   type RosterHatStyle,
@@ -440,11 +442,36 @@ const ROLE_SWITCHERS: Array<{ key: string; label: string }> = [
 
 const MEMORY_CAP_BYTES = 2048; // <= 2 KB
 
+/** Phase F: Team & Bots Studio sub-tabs (full-width studio view). */
+type StudioTab = "bots" | "architect" | "memory" | "routines";
+
+const STUDIO_TABS: Array<{ key: StudioTab; label: string }> = [
+  { key: "bots", label: "🤖 จัดการบอท" },
+  { key: "architect", label: "🏛️ ออกแบบแผนกใหม่" },
+  { key: "memory", label: "🧠 ความจำ & โมเดลหลัก" },
+  { key: "routines", label: "🏢 ตั้งเวลาอัตโนมัติ" },
+];
+
+const KNOWN_TEAM_IDS = new Set<string>([
+  "office",
+  "marketing",
+  "engineering",
+  "command",
+  ...DEPARTMENT_BLUEPRINTS.map((bp) => bp.id),
+]);
+
 // Phase E: TEAM_DISPLAY removed — team badges/pills now come from
 // getDepartmentTheme() (core values are byte-identical, custom departments
 // get deterministic fallback palettes).
 
-export function BotsMemoryPanel() {
+interface BotsStudioCoreProps {
+  /** When set, only the matching section renders (Team & Bots Studio mode). */
+  studioTab?: StudioTab | null;
+  onStudioTabChange?: (tab: StudioTab) => void;
+}
+
+function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
+  const showSection = (s: StudioTab) => studioTab == null || studioTab === s;
   const [bots, setBots] = useState<BotRow[]>([]);
   const [presets, setPresets] = useState<PresetRow[]>([]);
   const [availableSkills, setAvailableSkills] = useState<unknown[]>([]);
@@ -458,11 +485,14 @@ export function BotsMemoryPanel() {
 
   const [showNewBot, setShowNewBot] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  // Phase F: Edit Bot mode — slug locked, all fields loaded from the bot row
+  const [editingSlug, setEditingSlug] = useState<string | null>(null);
 
   // New-bot form state
   const [form, setForm] = useState({
     slug: "",
     name: "",
+    description: "",
     working_dir: "",
     model: "",
     customModel: "",
@@ -478,6 +508,8 @@ export function BotsMemoryPanel() {
   });
   const [formMsg, setFormMsg] = useState<{ ok: boolean; msg: string } | null>(null);
   const [formBusy, setFormBusy] = useState(false);
+  // Phase F: quick-assign input for newly installed skill slugs
+  const [skillInput, setSkillInput] = useState("");
 
   // Department Architect panel state (Phase E)
   const [deptArchitect, setDeptArchitect] = useState({
@@ -506,6 +538,15 @@ export function BotsMemoryPanel() {
     () => new TextEncoder().encode(memContent).length,
     [memContent]
   );
+
+  // Phase F: Strict Zero-Memory bots (QA/Critic-style auditors) never store
+  // memory files — mirror the POST /api/memory 400 guard in the UI.
+  const memZeroMemoryBlocked =
+    memScope === "bot" &&
+    memSlug.trim().length > 0 &&
+    bots.some(
+      (b) => b.slug === memSlug.trim() && b.memory_policy === "zero_memory"
+    );
 
   const loadAll = useCallback(async () => {
     setLoadError(null);
@@ -574,6 +615,24 @@ export function BotsMemoryPanel() {
     void loadAll();
   }, [loadAll]);
 
+  // Phase F: 8s auto-sync — surfaces skills/bots installed from Chat live
+  // (paused while hidden or while any form is open so edits are never clobbered)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!document.hidden && !showNewBot && !editingSlug && !showImport) {
+        void loadAll();
+      }
+    }, 8000);
+    return () => window.clearInterval(id);
+  }, [loadAll, showNewBot, editingSlug, showImport]);
+
+  // Phase F: refresh immediately when another surface updates the roster
+  useEffect(() => {
+    const onUpdate = () => void loadAll();
+    window.addEventListener("agent-hud:bots-updated", onUpdate);
+    return () => window.removeEventListener("agent-hud:bots-updated", onUpdate);
+  }, [loadAll]);
+
   async function handleVaultInit() {
     setVaultBusy(true);
     setVaultMsg(null);
@@ -622,6 +681,60 @@ export function BotsMemoryPanel() {
     }));
   }
 
+  // Phase F: ✏️ Edit Bot — load every field from the roster row (slug locked)
+  function startEditBot(bot: BotRow) {
+    const assignedSkills = Array.isArray(bot.skills)
+      ? (bot.skills as unknown[]).map(skillLabel).filter((s) => s.length > 0)
+      : [];
+    const botTeam = typeof bot.team === "string" ? bot.team : "";
+    const teamKnown = KNOWN_TEAM_IDS.has(botTeam);
+    setForm((f) => ({
+      ...f,
+      slug: bot.slug,
+      name: typeof bot.name === "string" && bot.name ? bot.name : bot.slug,
+      description: typeof bot.description === "string" ? bot.description : "",
+      working_dir: typeof bot.working_dir === "string" ? bot.working_dir : "",
+      model: typeof bot.model === "string" && bot.model ? bot.model : "",
+      customModel: "",
+      local_only: bot.local_only === true || bot.localOnly === true,
+      memory_policy:
+        typeof bot.memory_policy === "string" && bot.memory_policy
+          ? bot.memory_policy
+          : "persistent",
+      skills: assignedSkills,
+      persona: typeof bot.persona === "string" ? bot.persona : "",
+      team: teamKnown ? botTeam : "__custom__",
+      teamLabel:
+        typeof bot.team_label === "string" ? bot.team_label : "",
+      customTeam: teamKnown ? "" : botTeam,
+      hat:
+        typeof bot.hat === "string" && bot.hat
+          ? (bot.hat as RosterHatStyle)
+          : "headset",
+      color:
+        typeof bot.color === "string" && bot.color ? bot.color : "#34d399",
+    }));
+    setEditingSlug(bot.slug);
+    setShowNewBot(true);
+    setFormMsg(null);
+  }
+
+  function stopEditBot() {
+    setEditingSlug(null);
+    setShowNewBot(false);
+    setFormMsg(null);
+  }
+
+  // Phase F: quick-assign a newly installed skill slug to this bot
+  function addSkillSlug() {
+    const slug = skillInput.trim().toLowerCase();
+    if (!slug) return;
+    setForm((f) =>
+      f.skills.includes(slug) ? f : { ...f, skills: [...f.skills, slug] }
+    );
+    setSkillInput("");
+  }
+
   async function handleDeleteBot(slug: string) {
     if (!window.confirm(`Delete bot "${slug}"?`)) return;
     try {
@@ -667,6 +780,7 @@ export function BotsMemoryPanel() {
         body: JSON.stringify({
           slug: form.slug.trim(),
           name: form.name.trim(),
+          description: form.description.trim(),
           working_dir: form.working_dir.trim(),
           model,
           local_only: form.local_only,
@@ -681,7 +795,13 @@ export function BotsMemoryPanel() {
       });
       const data = await readJson(res);
       if (res.ok) {
-        setFormMsg({ ok: true, msg: `✓ Bot "${form.slug}" saved.` });
+        setFormMsg({
+          ok: true,
+          msg: editingSlug
+            ? `✓ Bot "${form.slug}" updated.`
+            : `✓ Bot "${form.slug}" saved.`,
+        });
+        setEditingSlug(null);
         setShowNewBot(false);
         window.dispatchEvent(new Event("agent-hud:bots-updated"));
         void loadAll();
@@ -833,7 +953,10 @@ export function BotsMemoryPanel() {
       customModel: "",
       persona: [bot.role, bot.scope, bot.style].filter(Boolean).join("\n\n"),
     }));
+    setEditingSlug(null);
     setShowNewBot(true);
+    // Phase F: jump straight to the Bot Roster tab with the form prefilled
+    onStudioTabChange?.("bots");
   }
 
   async function handleRoleSwitch(roleKey: string, model: string) {
@@ -1000,7 +1123,7 @@ export function BotsMemoryPanel() {
       )}
 
       {/* Vault init banner */}
-      {vaultConfigured === false && (
+      {showSection("bots") && vaultConfigured === false && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/50 bg-amber-950/40 p-2.5">
           <div className="flex items-center gap-2 text-[11px] text-amber-200">
             <Database className="h-4 w-4 shrink-0" />
@@ -1024,13 +1147,14 @@ export function BotsMemoryPanel() {
           </button>
         </div>
       )}
-      {vaultMsg && (
+      {showSection("bots") && vaultMsg && (
         <div className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] text-slate-300">
           {vaultMsg}
         </div>
       )}
 
       {/* Bot roster */}
+      {showSection("bots") && (
       <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
         <div className="mb-1.5 flex items-center justify-between">
           <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
@@ -1065,87 +1189,179 @@ export function BotsMemoryPanel() {
               skills: Array.isArray(bot.skills) ? (bot.skills as string[]) : undefined,
             });
             const teamDisplay = getDepartmentTheme(meta.team);
+            const botLocalOnly = bot.local_only === true || bot.localOnly === true;
+            const isZeroMemory = bot.memory_policy === "zero_memory";
+            const exclusiveSet = new Set(
+              Array.isArray(bot.exclusive_skills)
+                ? (bot.exclusive_skills as unknown[]).map(skillLabel)
+                : []
+            );
+            const botSkills = Array.isArray(bot.skills)
+              ? (bot.skills as unknown[]).map(skillLabel).filter((s) => s.length > 0)
+              : [];
+            const roleKey = `bot:${bot.slug}`;
+            const inlineOptions = botLocalOnly
+              ? sortedModels.filter(isLocalModelId)
+              : sortedModels;
             return (
               <div
                 key={bot.slug}
-                className="flex items-center gap-2 rounded-md border border-slate-800 bg-slate-950/60 px-2 py-1.5"
+                className="rounded-md border border-slate-800 bg-slate-950/60 px-2 py-1.5"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-[11px] font-semibold text-slate-100">
-                      {bot.name || bot.slug}
-                    </span>
-                    <span className="rounded bg-slate-800 px-1 py-0.2 font-mono text-[9px] text-slate-400">
-                      {bot.slug}
-                    </span>
-                    <span
-                      className={`inline-flex items-center rounded border px-1 py-0.2 text-[9px] font-bold ${teamDisplay.pillCls}`}
-                      title={`ทีม: ${teamDisplay.badge}`}
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-[11px] font-semibold text-slate-100">
+                        {bot.name || bot.slug}
+                      </span>
+                      <span className="rounded bg-slate-800 px-1 py-0.2 font-mono text-[9px] text-slate-400">
+                        @{bot.slug}
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded border px-1 py-0.2 text-[9px] font-bold ${teamDisplay.pillCls}`}
+                        title={`ทีม: ${teamDisplay.badge}`}
+                      >
+                        {teamDisplay.badge}
+                      </span>
+                      <span className="rounded bg-slate-800/70 px-1 py-0.2 font-mono text-[9px] text-slate-400">
+                        {meta.hat}
+                      </span>
+                      {botLocalOnly && (
+                        <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/40 bg-violet-950/50 px-1 py-0.2 font-mono text-[9px] font-bold text-violet-300">
+                          <Lock className="h-2.5 w-2.5" />
+                          LOCAL-ONLY
+                        </span>
+                      )}
+                      <span
+                        className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.2 font-mono text-[9px] font-bold ${
+                          isZeroMemory
+                            ? "border-slate-500/50 bg-slate-800/80 text-slate-300"
+                            : "border-emerald-500/40 bg-emerald-950/50 text-emerald-300"
+                        }`}
+                        title={
+                          isZeroMemory
+                            ? "Strict Zero-Memory ไร้ความจำสะสม — ผู้ตรวจสอบ/กันอคติ"
+                            : "🧠 มีความจำบทเรียน ≤ 2 KB"
+                        }
+                      >
+                        {isZeroMemory ? "🧼 ZERO-MEMORY" : "🧠 MEMORY ≤2KB"}
+                      </span>
+                    </div>
+                    {typeof bot.description === "string" && bot.description && (
+                      <p className="mt-0.5 truncate text-[9px] text-slate-500">
+                        {bot.description}
+                      </p>
+                    )}
+                    {botSkills.length > 0 && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {botSkills.map((sk) => (
+                          <span
+                            key={sk}
+                            className={`rounded px-1 py-0.2 font-mono text-[9px] ${
+                              exclusiveSet.has(sk)
+                                ? "border border-violet-500/40 bg-violet-950/40 text-violet-300"
+                                : "bg-slate-800/70 text-slate-400"
+                            }`}
+                            title={
+                              exclusiveSet.has(sk)
+                                ? `Bot-exclusive skill: ${bot.slug}/skills/${sk}/SKILL.md`
+                                : sk
+                            }
+                          >
+                            {exclusiveSet.has(sk) ? "★ " : ""}
+                            {sk}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    {/* Phase F: inline per-bot model selector (2-way sync with bot.md) */}
+                    <select
+                      aria-label={`Model ของ ${bot.slug}`}
+                      className="w-36 rounded border border-slate-700 bg-slate-950 px-1 py-0.5 font-mono text-[9px] text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+                      value={
+                        roleModels[roleKey] ??
+                        (typeof bot.model === "string" && bot.model
+                          ? bot.model
+                          : inlineOptions[0] ?? "")
+                      }
+                      onChange={(e) => void handleRoleSwitch(roleKey, e.target.value)}
                     >
-                      {teamDisplay.badge}
-                    </span>
-                    <span className="rounded bg-slate-800/70 px-1 py-0.2 font-mono text-[9px] text-slate-400">
-                      {meta.hat}
-                    </span>
-                    {(bot.local_only === true || bot.localOnly === true) && (
-                      <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/40 bg-violet-950/50 px-1 py-0.2 font-mono text-[9px] font-bold text-violet-300">
-                        <Lock className="h-2.5 w-2.5" />
-                        LOCAL-ONLY
+                      {inlineOptions.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => startEditBot(bot)}
+                        className="rounded-md border border-cyan-500/40 bg-cyan-950/40 p-1 text-cyan-300 hover:bg-cyan-900/50"
+                        title={`Edit ${bot.slug}`}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteBot(bot.slug)}
+                        className="rounded-md border border-rose-500/40 bg-rose-950/40 p-1 text-rose-300 hover:bg-rose-900/50"
+                        title={`Delete ${bot.slug}`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                    {roleMsg[roleKey] && (
+                      <span
+                        className={`max-w-36 truncate text-[8px] ${
+                          roleMsg[roleKey].startsWith("✓")
+                            ? "text-emerald-400"
+                            : "text-rose-400"
+                        }`}
+                      >
+                        {roleMsg[roleKey]}
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[9px] text-slate-500">
-                    <span className="font-mono">{bot.model || "default model"}</span>
-                    {Array.isArray(bot.skills) && bot.skills.length > 0 ? (
-                      <span className="flex flex-wrap items-center gap-1">
-                        <span className="shrink-0">{bot.skills.length} skills</span>
-                        {(bot.skills as string[]).map((sk) => (
-                          <span
-                            key={String(sk)}
-                            className="rounded bg-slate-800/70 px-1 py-0.2 font-mono text-[9px] text-slate-400"
-                          >
-                            {String(sk)}
-                          </span>
-                        ))}
-                      </span>
-                    ) : typeof bot.skills === "number" ? (
-                      <span>{bot.skills} skills</span>
-                    ) : null}
-                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteBot(bot.slug)}
-                  className="rounded-md border border-rose-500/40 bg-rose-950/40 p-1 text-rose-300 hover:bg-rose-900/50"
-                  title={`Delete ${bot.slug}`}
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
               </div>
             );
           })}
         </div>
 
-        {/* New bot form */}
+        {/* New / Edit bot form */}
         {showNewBot && (
           <div className="mt-2 space-y-2 rounded-md border border-cyan-500/30 bg-slate-950/70 p-2">
-            <div className="flex items-center gap-2">
-              <label className="text-[10px] font-semibold text-slate-400">
-                Quick Preset
-              </label>
-              <select
-                className={INPUT_CLS}
-                value=""
-                onChange={(e) => e.target.value && applyPreset(e.target.value)}
-              >
-                <option value="">— choose preset —</option>
-                {presets.map((p) => (
-                  <option key={p.slug} value={p.slug}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">
+                {editingSlug ? `✏️ Edit Bot — ${editingSlug}` : "➕ New Bot"}
+              </h4>
+              {editingSlug && (
+                <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.2 font-mono text-[9px] text-slate-400">
+                  slug locked
+                </span>
+              )}
             </div>
+            {!editingSlug && (
+              <div className="flex items-center gap-2">
+                <label className="text-[10px] font-semibold text-slate-400">
+                  Quick Preset
+                </label>
+                <select
+                  className={INPUT_CLS}
+                  value=""
+                  onChange={(e) => e.target.value && applyPreset(e.target.value)}
+                >
+                  <option value="">— choose preset —</option>
+                  {presets.map((p) => (
+                    <option key={p.slug} value={p.slug}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2">
               <input
                 className={INPUT_CLS}
@@ -1154,9 +1370,10 @@ export function BotsMemoryPanel() {
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
               />
               <input
-                className={INPUT_CLS}
+                className={`${INPUT_CLS} ${editingSlug ? "opacity-60" : ""}`}
                 placeholder="slug (a-z0-9_-)"
                 value={form.slug}
+                readOnly={editingSlug !== null}
                 onChange={(e) => setForm((f) => ({ ...f, slug: e.target.value }))}
               />
               <input
@@ -1195,6 +1412,14 @@ export function BotsMemoryPanel() {
                 )}
               </div>
             </div>
+            <input
+              className={INPUT_CLS}
+              placeholder="Description (สรุปสั้น ๆ ที่แสดงบนการ์ดบอท)"
+              value={form.description}
+              onChange={(e) =>
+                setForm((f) => ({ ...f, description: e.target.value }))
+              }
+            />
             <div className="flex flex-wrap items-center gap-2">
               <select
                 aria-label="เลือกทีม/แผนกของบอท"
@@ -1266,6 +1491,26 @@ export function BotsMemoryPanel() {
                 <option value="crown">crown</option>
                 <option value="antenna">antenna</option>
               </select>
+              {/* Phase F: color picker + hex input */}
+              <span className="inline-flex items-center gap-1">
+                <input
+                  type="color"
+                  aria-label="สีตัวละคร 3D ของบอท"
+                  value={form.color}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, color: e.target.value }))
+                  }
+                  className="h-5 w-6 cursor-pointer rounded border border-slate-700 bg-slate-950 p-0"
+                />
+                <input
+                  className={`${INPUT_CLS} w-20 font-mono`}
+                  placeholder="#34d399"
+                  value={form.color}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, color: e.target.value }))
+                  }
+                />
+              </span>
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-1.5 text-[10px] text-slate-300">
@@ -1302,45 +1547,104 @@ export function BotsMemoryPanel() {
                 onChange={(e) =>
                   setForm((f) => ({ ...f, memory_policy: e.target.value }))
                 }
+                title="Memory Policy — ความจำบทเรียนของบอท"
               >
-                <option value="persistent">persistent</option>
-                <option value="capped">capped</option>
-                <option value="zero_memory">zero_memory</option>
+                <option value="persistent">
+                  🧠 มีความจำบทเรียน ≤ 2 KB (สายลงมือทำ)
+                </option>
+                <option value="capped">
+                  🧠 มีความจำบทเรียน ≤ 2 KB (จำกัดขนาด)
+                </option>
+                <option value="zero_memory">
+                  🧼 Strict Zero-Memory ไร้ความจำสะสม (ผู้ตรวจสอบ/กันอคติ)
+                </option>
               </select>
             </div>
-            {availableSkills.length > 0 && (
-              <div>
-                <span className="text-[10px] font-semibold text-slate-400">
-                  Skills
-                </span>
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {availableSkills.map((s) => {
-                    const label = skillLabel(s);
-                    return (
-                      <label
-                        key={label}
-                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300"
+            <div>
+              <span className="text-[10px] font-semibold text-slate-400">
+                Skills
+              </span>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {availableSkills.map((s) => {
+                  const label = skillLabel(s);
+                  return (
+                    <label
+                      key={label}
+                      className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={form.skills.includes(label)}
+                        onChange={(e) =>
+                          setForm((f) => ({
+                            ...f,
+                            skills: e.target.checked
+                              ? [...f.skills, label]
+                              : f.skills.filter((x) => x !== label),
+                          }))
+                        }
+                        className="h-3 w-3 accent-cyan-500"
+                      />
+                      {label}
+                    </label>
+                  );
+                })}
+                {/* Phase F: skills already assigned but not in the shared
+                    catalog (bot-exclusive <slug>/skills/<skill>/SKILL.md) */}
+                {form.skills
+                  .filter(
+                    (sk) =>
+                      !availableSkills.some((s) => skillLabel(s) === sk)
+                  )
+                  .map((sk) => (
+                    <span
+                      key={sk}
+                      className="inline-flex items-center gap-1 rounded border border-violet-500/40 bg-violet-950/40 px-1.5 py-0.5 text-[10px] text-violet-300"
+                      title={`Bot-exclusive skill: ${sk}`}
+                    >
+                      ★ {sk}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((f) => ({
+                            ...f,
+                            skills: f.skills.filter((x) => x !== sk),
+                          }))
+                        }
+                        title={`Remove ${sk}`}
+                        className="font-bold text-violet-400 hover:text-rose-300"
                       >
-                        <input
-                          type="checkbox"
-                          checked={form.skills.includes(label)}
-                          onChange={(e) =>
-                            setForm((f) => ({
-                              ...f,
-                              skills: e.target.checked
-                                ? [...f.skills, label]
-                                : f.skills.filter((x) => x !== label),
-                            }))
-                          }
-                          className="h-3 w-3 accent-cyan-500"
-                        />
-                        {label}
-                      </label>
-                    );
-                  })}
-                </div>
+                        ×
+                      </button>
+                    </span>
+                  ))}
               </div>
-            )}
+              {/* Phase F: quick-assign a newly installed skill slug */}
+              <div className="mt-1.5 flex items-center gap-1.5">
+                <input
+                  className={INPUT_CLS}
+                  style={{ width: "auto" }}
+                  placeholder="+ Add skill slug"
+                  value={skillInput}
+                  onChange={(e) => setSkillInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addSkillSlug();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className={BTN_CLS}
+                  disabled={!skillInput.trim()}
+                  onClick={addSkillSlug}
+                >
+                  <Plus className="h-3 w-3" />
+                  Add
+                </button>
+              </div>
+            </div>
             <textarea
               className={`${INPUT_CLS} min-h-16 resize-y`}
               placeholder="Persona / instructions…"
@@ -1364,7 +1668,7 @@ export function BotsMemoryPanel() {
               <button
                 type="button"
                 className={BTN_CLS}
-                onClick={() => setShowNewBot(false)}
+                onClick={stopEditBot}
               >
                 Cancel
               </button>
@@ -1379,7 +1683,7 @@ export function BotsMemoryPanel() {
                 ) : (
                   <Save className="h-3 w-3" />
                 )}
-                Save Bot
+                {editingSlug ? "Update Bot" : "Save Bot"}
               </button>
             </div>
           </div>
@@ -1431,8 +1735,10 @@ export function BotsMemoryPanel() {
           )}
         </div>
       </section>
+      )}
 
       {/* Department Architect — Phase E: plan a new department before building bots */}
+      {showSection("architect") && (
       <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
         <h3 className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-300">
           Department Architect
@@ -1564,11 +1870,14 @@ export function BotsMemoryPanel() {
           </div>
         </div>
       </section>
+      )}
 
       {/* Role model switcher */}
+      {showSection("memory") && (
+        <>
       <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
         <h3 className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-300">
-          Role Model Switcher
+          Core Role Model Switcher
         </h3>
         <div className="space-y-1.5">
           {ROLE_SWITCHERS.map(({ key, label }) => {
@@ -1614,62 +1923,6 @@ export function BotsMemoryPanel() {
                     </span>
                   )}
                 </div>
-              </div>
-            );
-          })}
-          {/* Phase E: per-bot model switcher (role_key = bot:<slug>) */}
-          {bots.map((bot) => {
-            const key = `bot:${bot.slug}`;
-            const botLocalOnly =
-              bot.local_only === true || bot.localOnly === true;
-            const options = botLocalOnly
-              ? sortedModels.filter(isLocalModelId)
-              : sortedModels;
-            return (
-              <div
-                key={key}
-                className="rounded-md border border-slate-800 bg-slate-950/60 px-2 py-1.5"
-              >
-                <div className="flex items-center gap-2">
-                  <span
-                    className="w-24 shrink-0 truncate font-mono text-[10px] font-bold text-violet-300"
-                    title={`บอท ${bot.slug} — role_key: ${key}`}
-                  >
-                    {bot.slug}
-                  </span>
-                  {botLocalOnly && (
-                    <span
-                      className="shrink-0"
-                      title="LOCAL-ONLY — เลือกได้เฉพาะโมเดลในเครื่อง"
-                    >
-                      <Lock className="h-3 w-3 text-violet-400" />
-                    </span>
-                  )}
-                  <select
-                    className={INPUT_CLS}
-                    value={roleModels[key] ?? options[0] ?? ""}
-                    onChange={(e) => void handleRoleSwitch(key, e.target.value)}
-                  >
-                    {options.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                {roleMsg[key] && (
-                  <div className="mt-0.5 text-[9px]">
-                    <span
-                      className={
-                        roleMsg[key].startsWith("✓")
-                          ? "text-emerald-400"
-                          : "text-rose-400"
-                      }
-                    >
-                      {roleMsg[key]}
-                    </span>
-                  </div>
-                )}
               </div>
             );
           })}
@@ -1727,6 +1980,11 @@ export function BotsMemoryPanel() {
             Load
           </button>
         </div>
+        {memZeroMemoryBlocked && (
+          <div className="mb-1.5 rounded border border-slate-600 bg-slate-800/80 px-2 py-1 text-[10px] font-semibold text-slate-300">
+            🧼 บอทนี้เป็น Strict Zero-Memory (ผู้ตรวจสอบ/กันอคติ) — ระบบจะไม่บันทึกไฟล์ความจำให้
+          </div>
+        )}
         <textarea
           className={`${INPUT_CLS} min-h-24 resize-y font-mono`}
           value={memContent}
@@ -1748,7 +2006,7 @@ export function BotsMemoryPanel() {
           <button
             type="button"
             className={BTN_CLS}
-            disabled={memBusy}
+            disabled={memBusy || memZeroMemoryBlocked}
             onClick={() => void handleMemClear()}
           >
             <Trash2 className="h-3 w-3" />
@@ -1756,7 +2014,9 @@ export function BotsMemoryPanel() {
           </button>
           <button
             type="button"
-            disabled={memBusy || memBytes > MEMORY_CAP_BYTES}
+            disabled={
+              memBusy || memBytes > MEMORY_CAP_BYTES || memZeroMemoryBlocked
+            }
             onClick={() => void handleMemSave()}
             className="inline-flex items-center gap-1 rounded-md border border-emerald-500/50 bg-emerald-950/50 px-2.5 py-1 text-[10px] font-bold text-emerald-300 hover:bg-emerald-900/50 disabled:opacity-40"
           >
@@ -1769,6 +2029,53 @@ export function BotsMemoryPanel() {
           </button>
         </div>
       </section>
+        </>
+      )}
+
+      {/* Phase F: Routines — Paused-by-Default scheduler */}
+      {showSection("routines") && (
+        <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
+          <RoutinesPanel />
+        </section>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Phase F: backward-compatible wrapper — renders every studio section
+ * stacked (legacy Bots & Memory behaviour).
+ */
+export function BotsMemoryPanel() {
+  return <BotsStudioCore />;
+}
+
+/**
+ * Phase F: full-width 🏢 Team & Bots Studio with 4 spacious sub-tabs.
+ * The core stays mounted across tab switches so the Department Architect
+ * bot.md chip can prefill the New Bot form and jump straight to 🤖 จัดการบอท.
+ */
+export function TeamBotsStudio() {
+  const [tab, setTab] = useState<StudioTab>("bots");
+  return (
+    <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-slate-700/80 bg-[#0F1624] p-3 shadow-lg">
+      <div className="mb-2 flex shrink-0 flex-wrap gap-1 border-b border-slate-800 pb-2">
+        {STUDIO_TABS.map(({ key, label }) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setTab(key)}
+            className={`rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors ${
+              tab === key
+                ? "border-cyan-500/60 bg-cyan-950/70 text-cyan-200"
+                : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <BotsStudioCore studioTab={tab} onStudioTabChange={setTab} />
     </div>
   );
 }

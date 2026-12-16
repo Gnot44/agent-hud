@@ -2,10 +2,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { getDb, upsertRoleConfig } from "@/lib/db";
 import { rejectIfLanRequest } from "@/lib/lan-auth";
 import { verifyLocalMutationRequest } from "@/lib/request-guard";
-import { listBots, resolveBotsRoot } from "@/lib/bots";
+import {
+  listBots,
+  resolveBotsRoot,
+  safeBotDir,
+  scanForInjection,
+  updateBotMarkdownModel,
+} from "@/lib/bots";
 import {
   RECOMMENDED_CLOUD_MODELS,
   classifyModelOption,
@@ -177,14 +183,28 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const db = getDb();
-  db.prepare(
-    `INSERT INTO agent_role_configs (role_key, model, updated_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT(role_key) DO UPDATE SET
-       model = excluded.model,
-       updated_at = excluded.updated_at`
-  ).run(roleKey, model, new Date().toISOString());
+  upsertRoleConfig(roleKey, model);
+
+  // Phase F 2-way sync: mirror `bot:<slug>` model back into <slug>/bot.md so the
+  // Obsidian roster file and SQLite never drift. Non-existent test slugs continue
+  // working in SQLite without touching disk.
+  const botKeyMatch = roleKey.match(/^bot:([a-z0-9][a-z0-9_-]{0,48})$/);
+  if (botKeyMatch) {
+    const botSlug = botKeyMatch[1];
+    try {
+      const { root } = resolveBotsRoot();
+      const botDir = safeBotDir(root, botSlug);
+      const botFile = botDir ? path.join(botDir, "bot.md") : null;
+      if (botFile && fs.existsSync(botFile)) {
+        const updated = updateBotMarkdownModel(fs.readFileSync(botFile, "utf-8"), model);
+        if (scanForInjection(updated).length === 0) {
+          fs.writeFileSync(botFile, updated, "utf-8");
+        }
+      }
+    } catch {
+      // Best-effort: agent_role_configs remains the source of truth on failure
+    }
+  }
 
   return NextResponse.json({ ok: true, role_key: roleKey, model });
 }
