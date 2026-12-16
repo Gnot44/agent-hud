@@ -1479,3 +1479,52 @@ export function deriveMissionSummary(
     activeActivityLabel: sceneState.activeActivityLabel,
   };
 }
+
+export interface CoreRigActivity {
+  agWorking: boolean;
+  agBrain: boolean;
+  chiefWorking: boolean;
+  chiefDual: boolean;
+  chiefBrain: boolean;
+  criticWorking: boolean;
+  criticCoop: boolean;
+  builderWorking: boolean;
+  qaWorking: boolean;
+}
+
+/**
+ * Pure per-avatar 3D movement flags for the 5 separate permanent Chibi rigs.
+ * Disambiguates legacy `antigravityAtCenter` via `chiefAvatarRole === "antigravity"`
+ * so typing in OpenCode Desktop (`aiva_chief` solo or `aiva_chief + aiva/critic`)
+ * never pulls an idle Antigravity (or idle Critic) avatar to the Command desk.
+ */
+export function deriveCoreRigActivity(st: WorkshopSceneState): CoreRigActivity {
+  const agRealWorking =
+    st.antigravityStatus === "working" ||
+    st.antigravityStatus === "awaiting_approval" ||
+    st.mode === "antigravity_solo" ||
+    (st.antigravityAtCenter && st.chiefAvatarRole === "antigravity") ||
+    st.dualPmActive;
+
+  const chiefOnlineWorking = st.aivaChiefActive && st.aivaChiefConnState === "online";
+  const chiefBrain = st.mode === "brainstorming" && chiefOnlineWorking && !agRealWorking;
+  const agBrain = st.mode === "brainstorming" && agRealWorking;
+
+  const criticOnlineWorking = st.aivaCriticActive && st.aivaCriticConnState === "online";
+  const criticCoop =
+    criticOnlineWorking && (st.mode === "both_working" || st.aivaActive);
+
+  return {
+    agWorking: agRealWorking || agBrain,
+    agBrain,
+    chiefWorking: chiefOnlineWorking || chiefBrain,
+    chiefDual: st.dualPmActive,
+    chiefBrain,
+    criticWorking: criticOnlineWorking || st.mode === "brainstorming",
+    criticCoop,
+    builderWorking: st.aivaActive && st.aivaBuilderConnState === "online",
+    qaWorking:
+      (st.mode === "aiva_qa_auditing" || st.aivaQaActive) &&
+      st.aivaQaConnState === "online",
+  };
+}

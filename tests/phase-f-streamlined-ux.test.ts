@@ -18,6 +18,7 @@ import { PRESET_BOTS, updateBotMarkdownModel } from "@/lib/bots";
 import { buildCrossTeamHandoffBrief } from "@/lib/handoff-brief";
 import {
   deriveActiveWorkers,
+  deriveCoreRigActivity,
   deriveWorkshopState,
   humanizeWorkerActivity,
 } from "@/lib/workshop-state";
@@ -499,5 +500,57 @@ describe("Phase F — Universal cross-team handoff (any department chain)", () =
       toTeam: "office",
       targetSlug: "executive-secretary",
     });
+  });
+
+  it("keeps Antigravity Chibi avatar idle on standby when AIVA Chief works solo or with Builder/Critic in OpenCode Desktop", () => {
+    // 1) AIVA Chief solo in OpenCode Desktop -> ONLY Chief walks to the table, Antigravity stays idle
+    const soloChiefSnap = baseSnapshot();
+    soloChiefSnap.heartbeats.aiva_chief.status = "working";
+    soloChiefSnap.heartbeats.aiva_chief.metrics = {
+      project_name: "agent-hud",
+      activity_label: "Inspecting Code",
+    };
+    const soloChiefState = deriveWorkshopState(soloChiefSnap);
+    const soloRigs = deriveCoreRigActivity(soloChiefState);
+    expect(soloChiefState.chiefAvatarRole).toBe("aiva_chief");
+    expect(soloRigs.chiefWorking).toBe(true);
+    expect(soloRigs.agWorking).toBe(false);
+    expect(soloRigs.agBrain).toBe(false);
+
+    // 2) AIVA Chief + AIVA Builder working together -> Antigravity & Critic stay idle
+    const chiefPlusBuilderSnap = baseSnapshot();
+    chiefPlusBuilderSnap.heartbeats.aiva_chief.status = "working";
+    chiefPlusBuilderSnap.heartbeats.aiva.status = "working";
+    const chiefPlusBuilderState = deriveWorkshopState(chiefPlusBuilderSnap);
+    const coopRigs = deriveCoreRigActivity(chiefPlusBuilderState);
+    expect(chiefPlusBuilderState.mode).toBe("both_working");
+    expect(coopRigs.chiefWorking).toBe(true);
+    expect(coopRigs.builderWorking).toBe(true);
+    expect(coopRigs.agWorking).toBe(false);
+    expect(coopRigs.criticCoop).toBe(false);
+
+    // 3) AIVA Chief + AIVA Critic brainstorming -> Chief huddles with Critic, Antigravity stays idle
+    const chiefBrainSnap = baseSnapshot();
+    chiefBrainSnap.heartbeats.aiva_chief.status = "working";
+    chiefBrainSnap.heartbeats.aiva_critic.status = "working";
+    const chiefBrainState = deriveWorkshopState(chiefBrainSnap);
+    const brainRigs = deriveCoreRigActivity(chiefBrainState);
+    expect(chiefBrainState.mode).toBe("brainstorming");
+    expect(brainRigs.chiefBrain).toBe(true);
+    expect(brainRigs.chiefWorking).toBe(true);
+    expect(brainRigs.criticWorking).toBe(true);
+    expect(brainRigs.agWorking).toBe(false);
+    expect(brainRigs.agBrain).toBe(false);
+
+    // 4) True Dual-PM (Antigravity + AIVA Chief working concurrently) -> BOTH walk to their own desk sides
+    const dualSnap = baseSnapshot();
+    dualSnap.heartbeats.antigravity.status = "working";
+    dualSnap.heartbeats.aiva_chief.status = "working";
+    const dualState = deriveWorkshopState(dualSnap);
+    const dualRigs = deriveCoreRigActivity(dualState);
+    expect(dualState.dualPmActive).toBe(true);
+    expect(dualRigs.agWorking).toBe(true);
+    expect(dualRigs.chiefWorking).toBe(true);
+    expect(dualRigs.chiefDual).toBe(true);
   });
 });

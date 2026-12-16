@@ -2,12 +2,13 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import type { AgentName } from "./types";
-import type {
-  RosterBotVisual,
-  RosterHatStyle,
-  RosterTeamId,
-  TeamZoneId,
-  WorkshopSceneState,
+import {
+  deriveCoreRigActivity,
+  type RosterBotVisual,
+  type RosterHatStyle,
+  type RosterTeamId,
+  type TeamZoneId,
+  type WorkshopSceneState,
 } from "./workshop-state";
 import {
   getDepartmentTheme,
@@ -1752,15 +1753,21 @@ export function createWorkshopScene(
   };
 
   const updateCoreBots = (st: WorkshopSceneState, selected: AgentName | null) => {
-    const agBrain = st.mode === "brainstorming";
+    const {
+      agWorking,
+      agBrain,
+      chiefWorking,
+      chiefDual,
+      chiefBrain,
+      criticWorking,
+      criticCoop,
+      builderWorking,
+      qaWorking,
+    } = deriveCoreRigActivity(st);
+    const anyBrain = st.mode === "brainstorming";
 
-    // ANTIGRAVITY — IDE PM (center machine / blueprint desk)
+    // ANTIGRAVITY — IDE PM (center machine / blueprint desk — stays on standby when Chief works solo)
     const ag = coreRigs.get("antigravity")!;
-    const agWorking =
-      st.antigravityStatus === "working" ||
-      st.antigravityAtCenter ||
-      st.mode === "antigravity_solo" ||
-      st.mode === "both_working";
     ag.targetPos.set(
       agBrain ? -1.75 : agWorking ? -1.10 : -1.55,
       0,
@@ -1778,16 +1785,15 @@ export function createWorkshopScene(
     const chief = coreRigs.get("aiva_chief")!;
     const chiefConn = st.aivaChiefConnState;
     setPill(chief, chiefConn === "offline" ? "offline" : chiefConn === "error" ? "error" : "none");
-    const chiefWorking = st.aivaChiefActive && chiefConn === "online";
-    const chiefDual = st.dualPmActive;
     chief.targetPos.set(
-      chiefDual ? 1.25 : chiefWorking ? 0.95 : 1.55,
+      chiefBrain ? -0.35 : chiefDual ? 1.25 : chiefWorking ? 0.95 : 1.55,
       0,
-      chiefDual || chiefWorking ? 0.95 : 1.55
+      chiefBrain ? 0.25 : chiefDual || chiefWorking ? 0.95 : 1.55
     );
     chief.baseExpr =
       chiefConn === "offline" ? "offline"
       : chiefConn === "error" ? "error"
+      : chiefBrain ? "happy"
       : chiefWorking ? "working"
       : "calm";
     chief.working = chiefWorking;
@@ -1796,25 +1802,22 @@ export function createWorkshopScene(
     const critic = coreRigs.get("aiva_critic")!;
     const criticConn = st.aivaCriticConnState;
     setPill(critic, criticConn === "offline" ? "offline" : criticConn === "error" ? "error" : "none");
-    const criticWorking = st.aivaCriticActive && criticConn === "online";
-    const criticCoop = st.mode === "both_working" || (criticWorking && st.aivaActive);
     critic.targetPos.set(
-      agBrain ? -1.55 : criticCoop ? -2.15 : -2.45,
+      anyBrain ? -1.55 : criticCoop ? -2.15 : -2.45,
       0,
-      agBrain ? -0.45 : criticCoop ? 0.95 : -0.55
+      anyBrain ? -0.45 : criticCoop ? 0.95 : -0.55
     );
     critic.baseExpr =
       criticConn === "offline" ? "offline"
       : criticConn === "error" ? "error"
-      : criticWorking || agBrain ? "working"
+      : criticWorking ? "working"
       : "calm";
-    critic.working = criticWorking || agBrain;
+    critic.working = criticWorking;
 
     // AIVA BUILDER — heavy fab (engineering pod)
     const builder = coreRigs.get("aiva")!;
     const builderConn = st.aivaBuilderConnState;
     setPill(builder, builderConn === "offline" ? "offline" : builderConn === "error" ? "error" : "none");
-    const builderWorking = st.aivaActive && builderConn === "online";
     builder.targetPos.set(builderWorking ? 6.85 : 6.35, 0, builderWorking ? -0.35 : 1.25);
     builder.baseExpr =
       builderConn === "offline" ? "offline"
@@ -1827,7 +1830,6 @@ export function createWorkshopScene(
     const qa = coreRigs.get("aiva_qa")!;
     const qaConn = st.aivaQaConnState;
     setPill(qa, qaConn === "offline" ? "offline" : qaConn === "error" ? "error" : "none");
-    const qaWorking = (st.mode === "aiva_qa_auditing" || st.aivaQaActive) && qaConn === "online";
     qa.targetPos.set(qaWorking ? 4.65 : 8.45, 0, qaWorking ? 1.05 : 1.35);
     qa.baseExpr =
       qaConn === "offline" ? "offline"
