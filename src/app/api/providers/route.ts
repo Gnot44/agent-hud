@@ -227,5 +227,6 @@ export async function DELETE(req: NextRequest) {
     ok: true,
     deleted: result.deleted,
     reset_bots: result.reset_bots,
+    reset_targets: result.reset_targets,
   });
 }

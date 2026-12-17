@@ -26,10 +26,16 @@ built-in `node:sqlite` (WAL)**.
     **Work Orders / 1-Click Undo** & **Team Feed / Live Console**, and a safe
     1-click **Workspace Picker Dropdown** (`🔒` private workspaces auto-locked
     against cloud bots).
-  - **`🏢 Team & Bots` (5-Tab Studio):** `🤖 จัดการบอท` (`+ New Bot`, `✏️ Edit Bot`
-    full CRUD, per-bot exclusive skills `<bot>/skills/<skill>/SKILL.md`),
+  - **`🏢 Team & Bots` (6-Tab Studio):** `🤖 จัดการบอท` (unified **Core System
+    Roles `BUILDER / QA / CRITIC`** + custom roster bots in one place with
+    per-worker `🔒 LOCAL-ONLY` locks, `[🔒 LOCAL]` vs `[☁️ CLOUD]` badges &
+    non-local warnings, `+ New Bot`, `✏️ Edit Bot` full CRUD, and per-bot
+    exclusive skills `<bot>/skills/<skill>/SKILL.md`), `📁 จัดการโปรเจกต์`
+    (3-tier per-project policy `☁️ Standard` / `📐 Hybrid: Cloud Direct-API Plan
+    • Local Agent Run` / `🔒 Strict Local-Only 100%` + decoupled `🕵️ Metadata-Only`
+    log redaction saved outside git in `~/.gemini/orbit-projects.json`),
     `🔌 AI Models & API`, `🏛️ ออกแบบแผนกใหม่` (6 enterprise blueprints +
-    `Command & Strategy` consultation), `🧠 ความจำ & โมเดลหลัก` (`<= 2 KB` capped
+    `Command & Strategy` consultation), `🧠 ความจำบอท` (`<= 2 KB` capped
     memory vs `🧼 Strict Zero-Memory`), and `⏰ ตั้งเวลาอัตโนมัติ` (`Paused-by-Default`
     routines).
 - **Hybrid `🔌 AI Models & API` Studio (With or Without OpenCode)**:
@@ -79,7 +85,7 @@ flowchart LR
 
     subgraph Storage["Local Storage (Outside Git)"]
         DB[("SQLite WAL\ndata/agent_hud.db")]
-        PROV["~/.gemini/orbit-providers.json\n+ orbit-secrets/ (Write-Only)"]
+        PROV["~/.gemini/orbit-providers.json\n+ orbit-projects.json + orbit-role-configs.json\n+ orbit-secrets/ (Write-Only)"]
     end
 
     subgraph Engines["Execution Engines (@bot Dispatch)"]
@@ -88,8 +94,8 @@ flowchart LR
     end
 
     subgraph Next["Orbit Studio — Next.js 15 (127.0.0.1)"]
-        API["19 API routes\n/providers /bots /models /dispatch /workspaces /snapshots /routines"]
-        HUD["📡 Monitor + 🏢 5-Tab Team & Bots Studio\nReact 19 + Three.js + /mobile Zero-3D"]
+        API["20 API routes\n/providers /projects /bots /models /dispatch /workspaces /snapshots /routines"]
+        HUD["📡 Monitor + 🏢 6-Tab Team & Bots Studio\nReact 19 + Three.js + /mobile Zero-3D"]
     end
 
     subgraph Vault["AI Knowledge Vault (optional)"]
@@ -150,6 +156,7 @@ Copy `.env.example` to `.env` and adjust as needed (all variables are optional):
 |---|---|---|
 | `GET` | `/api/stream` | Live SSE snapshot stream (`tasks`, `telemetry`, `heartbeats`, `ram`) |
 | `GET` / `POST` / `DELETE` | `/api/providers` | Desktop-only AI Providers & Write-Only API Key Studio (`opencode` + `direct_api` + `trusted_local` + connection test) |
+| `GET` / `POST` / `DELETE` | `/api/projects` | Desktop-only 3-tier Project Policy Studio (`standard` / `hybrid_cloud_plan` / `strict_local` + decoupled `metadata_only` in `~/.gemini/orbit-projects.json`; `403` on LAN) |
 | `GET` / `POST` / `DELETE` | `/api/bots` | 2-way `bot.md` roster CRUD, presets, department blueprints & safe markdown importer |
 | `GET` / `POST` | `/api/models` | Multi-provider model catalog (`V1`+`V2` OpenCode + Orbit providers) & 2-way per-bot/role model switcher |
 | `GET` / `POST` | `/api/memory` | `<= 2 KB` capped bot/project memory editor (enforces `400` on `zero_memory` auditor bots) |

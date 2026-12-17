@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
-import { getDb, upsertRoleConfig } from "@/lib/db";
+import { CORE_ROLE_KEYS, getRoleConfigsMap, upsertRoleConfig } from "@/lib/db";
 import { rejectIfLanRequest } from "@/lib/lan-auth";
 import { verifyLocalMutationRequest } from "@/lib/request-guard";
 import {
@@ -34,13 +34,18 @@ export async function GET(req: NextRequest) {
   const lanBlocked = rejectIfLanRequest(req);
   if (lanBlocked) return lanBlocked;
 
-  const db = getDb();
-  const savedRows = db
-    .prepare(`SELECT role_key, model FROM agent_role_configs ORDER BY role_key`)
-    .all() as Array<{ role_key: string; model: string }>;
+  const roleCfgMap = getRoleConfigsMap();
   const saved: Record<string, string> = {};
-  for (const r of savedRows) {
-    saved[String(r.role_key)] = String(r.model);
+  const roleLocalOnly: Record<string, boolean> = {
+    aiva: false,
+    aiva_qa: false,
+    aiva_critic: false,
+  };
+  for (const [key, val] of Object.entries(roleCfgMap)) {
+    saved[key] = val.model;
+    if ((CORE_ROLE_KEYS as readonly string[]).includes(key)) {
+      roleLocalOnly[key] = val.localOnly;
+    }
   }
 
   const forceRefresh = req.nextUrl.searchParams.get("refresh") === "1";
@@ -81,6 +86,7 @@ export async function GET(req: NextRequest) {
     providers,
     default_model: DEFAULT_LOCAL_MODEL,
     saved,
+    role_local_only: roleLocalOnly,
     catalog,
     connected_providers: connectedProviders,
     trusted_local_providers: trust.trustedLocalProviders,
@@ -97,7 +103,7 @@ export async function POST(req: NextRequest) {
   const denied = verifyLocalMutationRequest(req);
   if (denied) return denied;
 
-  let body: { role_key?: string; model?: string } = {};
+  let body: { role_key?: string; model?: string; local_only?: boolean } = {};
   try {
     body = (await req.json()) as typeof body;
   } catch {
@@ -105,7 +111,19 @@ export async function POST(req: NextRequest) {
   }
 
   const roleKey = String(body.role_key ?? "").trim();
-  const model = String(body.model ?? "").trim();
+  const existingMap = getRoleConfigsMap();
+  const rawModel =
+    body.model !== undefined
+      ? String(body.model).trim()
+      : existingMap[roleKey]?.model ?? DEFAULT_LOCAL_MODEL;
+  const model = rawModel;
+  const hasLocalOnlyProp = typeof body.local_only === "boolean";
+  const isCoreRole = (CORE_ROLE_KEYS as readonly string[]).includes(roleKey);
+  const effectiveCoreLocalOnly = isCoreRole
+    ? hasLocalOnlyProp
+      ? Boolean(body.local_only)
+      : existingMap[roleKey]?.localOnly === true
+    : false;
 
   if (!roleKey || !ROLE_KEY_RE.test(roleKey)) {
     return NextResponse.json(
@@ -122,7 +140,23 @@ export async function POST(req: NextRequest) {
 
   const trust = getProviderTrustSummary();
 
-  // [LOCAL-ONLY GUARD] confidential local_only bots may only use trusted local models
+  // [LOCAL-ONLY GUARD] Core Roles with local_only enabled AND confidential local_only bots
+  // may only use trusted local models
+  if (
+    isCoreRole &&
+    effectiveCoreLocalOnly &&
+    !isLocalModelId(model, trust.trustedLocalProviders, trust.untrustedOverrides)
+  ) {
+    return NextResponse.json(
+      {
+        error: "local_only_requires_local_model",
+        message:
+          "Core roles locked to LOCAL-ONLY can only use trusted local models (aiva/*, vllm/*, ollama/*, local/*, or a provider marked Trusted LOCAL-ONLY).",
+      },
+      { status: 400 }
+    );
+  }
+
   if (roleKey.startsWith("bot:")) {
     const botSlug = roleKey.slice("bot:".length).trim();
     if (botSlug) {
@@ -152,7 +186,11 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  upsertRoleConfig(roleKey, model);
+  upsertRoleConfig(roleKey, model, {
+    ...(isCoreRole && hasLocalOnlyProp
+      ? { localOnly: Boolean(body.local_only) }
+      : {}),
+  });
 
   // Phase F: 2-Way Model Sync — persist back into <slug>/bot.md so CLI & Obsidian stay aligned
   if (roleKey.startsWith("bot:")) {
@@ -170,5 +208,10 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ ok: true, role_key: roleKey, model });
+  return NextResponse.json({
+    ok: true,
+    role_key: roleKey,
+    model,
+    ...(isCoreRole ? { local_only: effectiveCoreLocalOnly } : {}),
+  });
 }

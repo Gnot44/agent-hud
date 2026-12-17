@@ -33,6 +33,7 @@ import {
   isLocalModelId,
 } from "@/lib/models-catalog";
 import { ProvidersStudioPanel } from "@/components/providers-studio-panel";
+import { ProjectsStudioPanel } from "@/components/projects-studio-panel";
 import { RoutinesPanel } from "@/components/routines-panel";
 import {
   resolveRosterTeamMeta,
@@ -473,22 +474,61 @@ interface ScoreRow {
   [k: string]: unknown;
 }
 
-const ROLE_SWITCHERS: Array<{ key: string; label: string }> = [
-  { key: "aiva", label: "Builder" },
-  { key: "aiva_qa", label: "QA" },
-  { key: "aiva_critic", label: "Critic" },
+const CORE_ROLE_CARDS: Array<{
+  key: string;
+  slug: string;
+  label: string;
+  teamPillCls: string;
+  teamBadge: string;
+  description: string;
+  zeroMemory: boolean;
+}> = [
+  {
+    key: "aiva",
+    slug: "builder",
+    label: "BUILDER",
+    teamPillCls: "border-orange-500/40 bg-orange-950/50 text-orange-200",
+    teamBadge: "🧡 Engineering",
+    description: "หุ่นหลักลงมือเขียนโค้ด แก้ไฟล์ และประกอบฟีเจอร์ตามสเปก",
+    zeroMemory: false,
+  },
+  {
+    key: "aiva_qa",
+    slug: "qa",
+    label: "QA / AUDITOR",
+    teamPillCls: "border-emerald-500/40 bg-emerald-950/50 text-emerald-200",
+    teamBadge: "🛡️ Quality & Security",
+    description: "หุ่นหลักตรวจรับงานอิสระ รันเทสต์ & ตรวจความปลอดภัย (Read-Only)",
+    zeroMemory: true,
+  },
+  {
+    key: "aiva_critic",
+    slug: "critic",
+    label: "CRITIC / ADVISOR",
+    teamPillCls: "border-violet-500/40 bg-violet-950/50 text-violet-200",
+    teamBadge: "🩵 Command & Strategy",
+    description: "ที่ปรึกษามุมมองที่สอง วาง Architecture & วิเคราะห์จุดอ่อน (Read-Only)",
+    zeroMemory: true,
+  },
 ];
 
 const MEMORY_CAP_BYTES = 2048; // <= 2 KB
 
-/** Phase F + Phase H: Team & Bots Studio sub-tabs (full-width studio view). */
-type StudioTab = "bots" | "providers" | "architect" | "memory" | "routines";
+/** Phase F + H + I: Team & Bots Studio sub-tabs (full-width studio view). */
+type StudioTab =
+  | "bots"
+  | "projects"
+  | "providers"
+  | "architect"
+  | "memory"
+  | "routines";
 
 const STUDIO_TABS: Array<{ key: StudioTab; label: string }> = [
   { key: "bots", label: "🤖 จัดการบอท" },
+  { key: "projects", label: "📁 จัดการโปรเจกต์" },
   { key: "providers", label: "🔌 AI Models & API" },
   { key: "architect", label: "🏛️ ออกแบบแผนกใหม่" },
-  { key: "memory", label: "🧠 ความจำ & โมเดลหลัก" },
+  { key: "memory", label: "🧠 ความจำบอท" },
   { key: "routines", label: "⏰ ตั้งเวลาอัตโนมัติ" },
 ];
 
@@ -570,6 +610,7 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
   const [importBusy, setImportBusy] = useState(false);
 
   const [roleModels, setRoleModels] = useState<Record<string, string>>({});
+  const [roleLocalOnly, setRoleLocalOnly] = useState<Record<string, boolean>>({});
   const [roleMsg, setRoleMsg] = useState<Record<string, string>>({});
 
   // Memory editor state
@@ -672,6 +713,18 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
         | undefined;
       if (savedRoles && typeof savedRoles === "object") {
         setRoleModels(savedRoles);
+      }
+      if (
+        modelsData.role_local_only &&
+        typeof modelsData.role_local_only === "object"
+      ) {
+        const nextLo: Record<string, boolean> = {};
+        for (const [k, v] of Object.entries(
+          modelsData.role_local_only as Record<string, unknown>
+        )) {
+          nextLo[k] = v === true;
+        }
+        setRoleLocalOnly(nextLo);
       }
       // New shape: { summary, recent }; legacy: { scores }
       setScores(
@@ -1038,21 +1091,37 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
     onStudioTabChange?.("bots");
   }
 
-  async function handleRoleSwitch(roleKey: string, model: string) {
+  async function handleRoleSwitch(
+    roleKey: string,
+    model: string,
+    localOnlyOverride?: boolean
+  ) {
     setRoleMsg((prev) => ({ ...prev, [roleKey]: "Saving..." }));
     try {
       const res = await fetch("/api/models", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ role_key: roleKey, model }),
+        body: JSON.stringify({
+          role_key: roleKey,
+          model,
+          ...(typeof localOnlyOverride === "boolean"
+            ? { local_only: localOnlyOverride }
+            : {}),
+        }),
       });
       const data = await readJson(res);
       if (res.ok) {
+        invalidateBotsCache();
         setRoleModels((prev) => ({ ...prev, [roleKey]: model }));
+        if (typeof localOnlyOverride === "boolean") {
+          setRoleLocalOnly((prev) => ({ ...prev, [roleKey]: localOnlyOverride }));
+        }
+        const nonLocalTag = !isTrustedLocalModel(model) ? " (☁️ Non-Local)" : " (🔒 Local)";
         setRoleMsg((prev) => ({
           ...prev,
-          [roleKey]: `✓ ${roleKey} → ${model}`,
+          [roleKey]: `✓ ${model}${nonLocalTag}`,
         }));
+        window.dispatchEvent(new Event("agent-hud:bots-updated"));
       } else {
         setRoleMsg((prev) => ({
           ...prev,
@@ -1065,6 +1134,13 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
         [roleKey]: e instanceof Error ? e.message : "Network error",
       }));
     }
+  }
+
+  async function handleCoreRoleLocalOnlyToggle(roleKey: string, checked: boolean) {
+    const curModel = roleModels[roleKey] ?? DEFAULT_LOCAL_MODEL;
+    const nextModel =
+      checked && !isTrustedLocalModel(curModel) ? DEFAULT_LOCAL_MODEL : curModel;
+    await handleRoleSwitch(roleKey, nextModel, checked);
   }
 
   async function handleMemLoad() {
@@ -1203,14 +1279,17 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
   const formatModelOptionLabel = useCallback(
     (modelId: string): string => {
       const ok = isModelProviderConnected(modelId);
+      const localityTag = isTrustedLocalModel(modelId)
+        ? "[🔒 LOCAL]"
+        : "[☁️ CLOUD]";
       const modeSuffix = isDirectApiModel(modelId)
         ? " • 💬 Direct API (ตอบข้อความ/สรุปงาน)"
         : "";
       return ok
-        ? `🟢 ${modelId}${modeSuffix}`
-        : `⚠️ ${modelId}${modeSuffix} (ยังไม่เชื่อม API Key)`;
+        ? `🟢 ${localityTag} ${modelId}${modeSuffix}`
+        : `⚠️ ${localityTag} ${modelId}${modeSuffix} (ยังไม่เชื่อม API Key)`;
     },
-    [isModelProviderConnected, isDirectApiModel]
+    [isModelProviderConnected, isDirectApiModel, isTrustedLocalModel]
   );
   const duplicateNewSlug =
     editingSlug === null &&
@@ -1282,8 +1361,165 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
         </div>
       )}
 
-      {/* Bot roster */}
+      {/* Phase I: Unified Core System Roles + Custom Bot Roster */}
       {showSection("bots") && (
+      <>
+      <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+              🛠️ หุ่นหลักประจำระบบ (Core System Roles){" "}
+              <span className="rounded bg-slate-800 px-1.5 font-mono text-[9px] text-slate-400">
+                3
+              </span>
+            </h3>
+            <span className="text-[9px] text-slate-500">
+              (หุ่นระบบถาวร ลบไม่ได้ — เลือกโมเดลและติ๊ก 🔒 LOCAL-ONLY ได้เหมือนบอททุกตัว; ส่วน PM หลัก Antigravity &amp; AIVA Chief ควบคุมจากแอปต้นทาง)
+            </span>
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          {CORE_ROLE_CARDS.map((role) => {
+            const lockedLocal = roleLocalOnly[role.key] === true;
+            const currentModel = roleModels[role.key] ?? DEFAULT_LOCAL_MODEL;
+            const isLocal = isTrustedLocalModel(currentModel);
+            const usesDirect = isDirectApiModel(currentModel);
+            const baseRoleOpts = lockedLocal
+              ? sortedModels.filter((m) => isTrustedLocalModel(m))
+              : sortedModels;
+            const roleOpts =
+              currentModel && !baseRoleOpts.includes(currentModel)
+                ? [currentModel, ...baseRoleOpts]
+                : baseRoleOpts;
+            const roleScores = scores
+              .filter((s) => (s.role_key ?? s.role) === role.key)
+              .slice(0, 2);
+
+            return (
+              <div
+                key={role.key}
+                className="rounded-md border border-slate-800 bg-slate-950/60 px-2 py-1.5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-[11px] font-bold text-cyan-300">
+                        {role.label}
+                      </span>
+                      <span className="rounded bg-slate-800 px-1 py-0.2 font-mono text-[9px] text-slate-400">
+                        @{role.slug}
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded border px-1 py-0.2 text-[9px] font-bold ${role.teamPillCls}`}
+                      >
+                        {role.teamBadge}
+                      </span>
+                      {lockedLocal ? (
+                        <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/40 bg-violet-950/50 px-1 py-0.2 font-mono text-[9px] font-bold text-violet-300">
+                          <Lock className="h-2.5 w-2.5" />
+                          LOCAL-ONLY
+                        </span>
+                      ) : isLocal ? (
+                        <span className="inline-flex items-center gap-0.5 rounded border border-emerald-500/40 bg-emerald-950/40 px-1 py-0.2 font-mono text-[9px] font-bold text-emerald-300">
+                          🔒 LOCAL MODEL
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-950/60 px-1 py-0.2 font-mono text-[9px] font-bold text-amber-300">
+                          ☁️ NON-LOCAL (CLOUD)
+                        </span>
+                      )}
+                      <span
+                        className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.2 font-mono text-[9px] font-bold ${
+                          role.zeroMemory
+                            ? "border-slate-500/50 bg-slate-800/80 text-slate-300"
+                            : "border-emerald-500/40 bg-emerald-950/50 text-emerald-300"
+                        }`}
+                      >
+                        {role.zeroMemory ? "🧼 STRICT ZERO-MEMORY" : "🧠 MEMORY ≤2KB"}
+                      </span>
+                      {usesDirect && (
+                        <span
+                          className="inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-950/50 px-1 py-0.2 text-[9px] font-bold text-amber-200"
+                          title={DIRECT_API_CAPABILITY_BADGE}
+                        >
+                          💬 ตอบข้อความ/สรุปงานเท่านั้น (Direct API)
+                        </span>
+                      )}
+                      {roleScores.map((s, idx) => (
+                        <span
+                          key={idx}
+                          className="rounded border border-amber-500/30 bg-amber-950/30 px-1 py-0.2 font-mono text-[9px] text-amber-300"
+                        >
+                          ★ {typeof s.score === "number" ? s.score : "—"}
+                        </span>
+                      ))}
+                    </div>
+                    <p className="mt-0.5 text-[9px] text-slate-500">
+                      {role.description}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <select
+                      aria-label={`Model ของ ${role.label}`}
+                      className="w-56 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[9px] text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+                      value={currentModel}
+                      onChange={(e) =>
+                        void handleRoleSwitch(role.key, e.target.value)
+                      }
+                    >
+                      {roleOpts.map((m) => (
+                        <option key={m} value={m}>
+                          {formatModelOptionLabel(m)}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex items-center gap-2">
+                      <label
+                        className="inline-flex cursor-pointer items-center gap-1 text-[9px] font-semibold text-slate-300"
+                        title="เมื่อติ๊ก หุ่นหลักตัวนี้จะอนุญาตเฉพาะโมเดล Local เท่านั้น (หากเลือก Cloud ค้างไว้ ระบบจะสลับกลับเป็น Local เริ่มต้นให้อัตโนมัติ)"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={lockedLocal}
+                          onChange={(e) =>
+                            void handleCoreRoleLocalOnlyToggle(
+                              role.key,
+                              e.target.checked
+                            )
+                          }
+                        />
+                        <span>🔒 ล็อก LOCAL-ONLY</span>
+                      </label>
+                      {roleMsg[role.key] && (
+                        <span
+                          className={`max-w-44 truncate text-[8px] ${
+                            roleMsg[role.key].startsWith("✓")
+                              ? "text-emerald-400"
+                              : "text-rose-400"
+                          }`}
+                        >
+                          {roleMsg[role.key]}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {!isLocal && (
+                  <div className="mt-1.5 flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-950/35 px-2 py-1 text-[9px] font-semibold text-amber-200">
+                    <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
+                    <span>
+                      ⚠️ โมเดล Cloud (Non-Local): ข้อมูลงานจะถูกส่งประมวลผลนอกเครื่อง — ใช้กับโปรเจกต์ทั่วไปได้ แต่ระบบจะบล็อกอัตโนมัติในโปรเจกต์ที่ตั้งค่า 🔒 Local-Only (ยกเว้นปรึกษาข้อความผ่าน 💬 Direct API ในโหมด 📐 Hybrid)
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -1389,10 +1625,18 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
                       <span className="rounded bg-slate-800/70 px-1 py-0.2 font-mono text-[9px] text-slate-400">
                         {meta.hat}
                       </span>
-                      {botLocalOnly && (
+                      {botLocalOnly ? (
                         <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/40 bg-violet-950/50 px-1 py-0.2 font-mono text-[9px] font-bold text-violet-300">
                           <Lock className="h-2.5 w-2.5" />
                           LOCAL-ONLY
+                        </span>
+                      ) : !isTrustedLocalModel(currentBotModel) ? (
+                        <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-950/60 px-1 py-0.2 font-mono text-[9px] font-bold text-amber-300">
+                          ☁️ NON-LOCAL (CLOUD)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-0.5 rounded border border-emerald-500/40 bg-emerald-950/40 px-1 py-0.2 font-mono text-[9px] font-bold text-emerald-300">
+                          🔒 LOCAL MODEL
                         </span>
                       )}
                       <span
@@ -1509,6 +1753,14 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
                     )}
                   </div>
                 </div>
+                {!isTrustedLocalModel(currentBotModel) && (
+                  <div className="mt-1.5 flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-950/35 px-2 py-1 text-[9px] font-semibold text-amber-200">
+                    <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
+                    <span>
+                      ⚠️ โมเดล Cloud (Non-Local): ข้อมูลงานจะถูกส่งประมวลผลนอกเครื่อง — ระบบจะบล็อกอัตโนมัติในโปรเจกต์ 🔒 Local-Only (โหมด 📐 Hybrid อนุญาตเฉพาะปรึกษาข้อความผ่าน 💬 Direct API)
+                    </span>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -1934,7 +2186,11 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
           )}
         </div>
       </section>
+      </>
       )}
+
+      {/* Phase I: 3-Tier Project Policy & Local-Only Studio */}
+      {showSection("projects") && <ProjectsStudioPanel />}
 
       {/* Department Architect — Phase E: plan a new department before building bots */}
       {showSection("architect") && (
@@ -2071,64 +2327,8 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
       </section>
       )}
 
-      {/* Role model switcher */}
+      {/* Phase I: Capped memory editor (Core Role Model Switcher moved into 🤖 จัดการบอท) */}
       {showSection("memory") && (
-        <>
-      <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
-        <h3 className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-300">
-          Core Role Model Switcher
-        </h3>
-        <div className="space-y-1.5">
-          {ROLE_SWITCHERS.map(({ key, label }) => {
-            const roleScores = scores
-              .filter((s) => (s.role_key ?? s.role) === key)
-              .slice(0, 2);
-            return (
-              <div
-                key={key}
-                className="rounded-md border border-slate-800 bg-slate-950/60 px-2 py-1.5"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="w-16 shrink-0 font-mono text-[10px] font-bold uppercase text-cyan-300">
-                    {label}
-                  </span>
-                  <select
-                    className={INPUT_CLS}
-                    value={roleModels[key] ?? sortedModels[0] ?? ""}
-                    onChange={(e) => void handleRoleSwitch(key, e.target.value)}
-                  >
-                    {sortedModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[9px] text-slate-500">
-                  {roleScores.map((s, i) => (
-                    <span key={i} className="font-mono">
-                      {s.model} • {typeof s.score === "number" ? s.score : "—"}
-                    </span>
-                  ))}
-                  {roleMsg[key] && (
-                    <span
-                      className={
-                        roleMsg[key].startsWith("✓")
-                          ? "text-emerald-400"
-                          : "text-rose-400"
-                      }
-                    >
-                      {roleMsg[key]}
-                    </span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Capped memory editor */}
       <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
         <div className="mb-1.5 flex items-center justify-between">
           <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
@@ -2228,7 +2428,6 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
           </button>
         </div>
       </section>
-        </>
       )}
 
       {/* Phase H: AI Models & API Providers Studio */}

@@ -16,7 +16,9 @@ import {
   DEFAULT_LOCAL_MODEL,
   DIRECT_API_CAPABILITY_BADGE,
   extractProviderFromModel,
+  isLocalModelId,
 } from "@/lib/models-catalog";
+import type { ProjectModelPolicy } from "@/lib/projects-registry";
 import {
   chiefProcessTagForActivity,
   formatLocalTime,
@@ -49,6 +51,8 @@ interface WorkspaceEntry {
   name: string;
   path: string;
   isPrivate: boolean;
+  policy?: ProjectModelPolicy;
+  metadataOnly?: boolean;
 }
 
 const FEED_EVENTS = new Set(["handoff", "dialogue", "rule_alert", "approval_req", "error"]);
@@ -163,6 +167,8 @@ export function SplitTerminal({
   const [botLocalOnly, setBotLocalOnly] = useState<Record<string, boolean>>({});
   const [botModels, setBotModels] = useState<Record<string, string>>({});
   const [roleModels, setRoleModels] = useState<Record<string, string>>({});
+  const [trustedLocalProviders, setTrustedLocalProviders] = useState<string[]>([]);
+  const [untrustedLocalOverrides, setUntrustedLocalOverrides] = useState<string[]>([]);
   const [directApiProviders, setDirectApiProviders] = useState<string[]>([]);
   const [opencodeInstalled, setOpencodeInstalled] = useState<boolean>(true);
   const [ephemeralShown, setEphemeralShown] = useState<Record<string, string>>({});
@@ -188,28 +194,44 @@ export function SplitTerminal({
     }
   };
 
-  // Task 2.2: Workspace Picker — discover safe workspaces once on mount and
-  // learn each bot's localOnly flag so private workspaces can be gated for
-  // cloud bots. Both fetches degrade gracefully to empty when offline.
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/workspaces")
+  // Phase G + I: Workspace Picker — load managed project policies (/api/projects,
+  // falling back to /api/workspaces) and refresh live when projects or bots change.
+  const loadWorkspacesAndPolicies = useCallback(() => {
+    fetch("/api/projects", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: unknown) => {
-        if (cancelled || !data) return;
-        const list = (data as { workspaces?: unknown }).workspaces;
+        if (!data || typeof data !== "object") return;
+        const list = (data as { projects?: unknown }).projects;
         if (!Array.isArray(list)) return;
         setWorkspaces(
-          list.filter(
-            (w): w is WorkspaceEntry =>
-              typeof w === "object" &&
-              w !== null &&
-              typeof (w as WorkspaceEntry).path === "string" &&
-              (w as WorkspaceEntry).path.length > 0
-          )
+          list
+            .filter(
+              (p): p is {
+                name: string;
+                path: string;
+                policy?: ProjectModelPolicy;
+                metadata_only?: boolean;
+              } =>
+                typeof p === "object" &&
+                p !== null &&
+                typeof (p as { path?: unknown }).path === "string" &&
+                ((p as { path: string }).path.length > 0)
+            )
+            .map((p) => ({
+              name: p.name,
+              path: p.path,
+              policy: p.policy ?? "standard",
+              metadataOnly: Boolean(p.metadata_only),
+              isPrivate: Boolean(p.metadata_only) || p.policy === "strict_local",
+            }))
         );
       })
       .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadWorkspacesAndPolicies();
     fetchBotsCached()
       .then((data) => {
         if (cancelled) return;
@@ -308,10 +330,26 @@ export function SplitTerminal({
         if (!data || typeof data !== "object") return;
         const d = data as {
           saved?: Record<string, string>;
+          trusted_local_providers?: unknown;
+          untrusted_local_overrides?: unknown;
           direct_api_providers?: unknown;
           opencode_installed?: boolean;
         };
         if (d.saved && typeof d.saved === "object") setRoleModels(d.saved);
+        if (Array.isArray(d.trusted_local_providers)) {
+          setTrustedLocalProviders(
+            d.trusted_local_providers.filter(
+              (p): p is string => typeof p === "string" && p.length > 0
+            )
+          );
+        }
+        if (Array.isArray(d.untrusted_local_overrides)) {
+          setUntrustedLocalOverrides(
+            d.untrusted_local_overrides.filter(
+              (p): p is string => typeof p === "string" && p.length > 0
+            )
+          );
+        }
         if (Array.isArray(d.direct_api_providers)) {
           setDirectApiProviders(
             d.direct_api_providers.filter(
@@ -334,10 +372,16 @@ export function SplitTerminal({
     const onUpdate = () => {
       loadBots();
       loadModelCapabilities();
+      loadWorkspacesAndPolicies();
     };
+    const onProjectsUpdate = () => loadWorkspacesAndPolicies();
     window.addEventListener("agent-hud:bots-updated", onUpdate);
-    return () => window.removeEventListener("agent-hud:bots-updated", onUpdate);
-  }, [loadBots, loadModelCapabilities]);
+    window.addEventListener("agent-hud:projects-updated", onProjectsUpdate);
+    return () => {
+      window.removeEventListener("agent-hud:bots-updated", onUpdate);
+      window.removeEventListener("agent-hud:projects-updated", onProjectsUpdate);
+    };
+  }, [loadBots, loadModelCapabilities, loadWorkspacesAndPolicies]);
 
   const applyPrefill = useCallback(
     (target?: string, prompt?: string) => {
@@ -390,10 +434,25 @@ export function SplitTerminal({
           working_dir: workingDir.trim() || undefined,
         }),
       });
-      if (!res.ok) throw new Error(String(res.status));
       const resJson = (await res.json().catch(() => ({}))) as {
         execution_mode?: string;
+        error?: string;
       };
+      if (!res.ok) {
+        const errCode = resJson.error ?? "";
+        const friendly =
+          errCode === "hybrid_project_blocks_cloud_full_agent"
+            ? `⛔ โปรเจกต์นี้เป็นโหมด 📐 Hybrid — บล็อกโมเดล Cloud แบบ Full-Agent (กรุณาสลับ @${target} เป็นโมเดล Local หรือใช้ค่าย 💬 Direct API เพื่อปรึกษาแผนข้อความ)`
+            : errCode === "strict_local_project_requires_local_model"
+              ? `⛔ โปรเจกต์นี้ล็อก 🔒 Local-Only 100% — กรุณาสลับโมเดลของ @${target} เป็น Local ก่อนสั่งงาน`
+              : errCode === "private_keyword_requires_local_model"
+                ? `⛔ คำสั่งอ้างอิงสคริปต์ข้อมูลความลับ — อนุญาตเฉพาะโมเดล Local เท่านั้น`
+                : errCode === "local_only_requires_local_model"
+                  ? `⛔ @${target} ล็อก 🔒 LOCAL-ONLY — ใช้ได้เฉพาะโมเดล Local เท่านั้น`
+                  : `Dispatch to @${target} failed (${res.status}${errCode ? `: ${errCode}` : ""})`;
+        setDispatchStatus(friendly);
+        return;
+      }
       setDispatchStatus(
         resJson.execution_mode === "direct_api"
           ? `Dispatched to @${target} (💬 Direct API — ตอบข้อความ/สรุปงาน)`
@@ -414,12 +473,27 @@ export function SplitTerminal({
     });
   };
 
-  // Task 2.2: Workspace Picker — core roles (builder/qa/critic) run local AIVA
-  // by default; a custom bot with `localOnly === false` may not target private
-  // workspaces, so those options are disabled for cloud-bot dispatch targets.
-  const dispatchTargetIsCloudBot =
-    !["builder", "qa", "critic"].includes(dispatchTarget) &&
-    botLocalOnly[dispatchTarget] === false;
+  // Phase I: resolve active model, locality, and Direct API mode for BOTH Core Roles
+  // (`builder`/`qa`/`critic`) and Custom Bots (`bot:<slug>`).
+  const activeRoleKey =
+    dispatchTarget === "builder" || dispatchTarget === "aiva"
+      ? "aiva"
+      : dispatchTarget === "qa" || dispatchTarget === "aiva_qa"
+        ? "aiva_qa"
+        : dispatchTarget === "critic" || dispatchTarget === "aiva_critic"
+          ? "aiva_critic"
+          : `bot:${dispatchTarget}`;
+  const activeTargetModel =
+    roleModels[activeRoleKey] ?? botModels[dispatchTarget] ?? DEFAULT_LOCAL_MODEL;
+  const isTargetModelLocal = isLocalModelId(
+    activeTargetModel,
+    trustedLocalProviders,
+    untrustedLocalOverrides
+  );
+  const { provider: activeTargetProvider } = extractProviderFromModel(activeTargetModel);
+  const isTargetDirectApi =
+    !opencodeInstalled ||
+    directApiProviders.some((p) => p.toLowerCase() === activeTargetProvider);
 
   const selectedWorkspaceValue = useMemo(() => {
     const wd = workingDir.trim();
@@ -582,12 +656,16 @@ export function SplitTerminal({
             const rowTag = processTagForTelemetry(item);
             const raw = item.raw_payload as Record<string, unknown>;
             const botId =
-              typeof raw.bot_id === "string"
-                ? raw.bot_id
-                : raw.bot_id !== undefined
-                  ? String(raw.bot_id)
-                  : null;
-            const targetRaw = raw.target ?? raw.to ?? botId;
+              typeof raw.bot_id === "string" && raw.bot_id.trim()
+                ? raw.bot_id.trim()
+                : null;
+            const targetRaw =
+              raw.target ??
+              raw.to ??
+              botId ??
+              (item.target_agent && item.target_agent !== "user"
+                ? roleLabelOf(item.target_agent)
+                : null);
             const targetLabel =
               typeof targetRaw === "string" && targetRaw.trim() ? targetRaw : rowTag;
 
@@ -812,25 +890,26 @@ export function SplitTerminal({
           ))}
         </div>
         {(() => {
-          const roleKey =
-            dispatchTarget === "builder" || dispatchTarget === "aiva"
-              ? "aiva"
-              : dispatchTarget === "qa" || dispatchTarget === "aiva_qa"
-                ? "aiva_qa"
-                : dispatchTarget === "critic" || dispatchTarget === "aiva_critic"
-                  ? "aiva_critic"
-                  : `bot:${dispatchTarget}`;
-          const activeModel =
-            roleModels[roleKey] ?? botModels[dispatchTarget] ?? DEFAULT_LOCAL_MODEL;
-          const { provider } = extractProviderFromModel(activeModel);
-          const isDirectTarget =
-            !opencodeInstalled ||
-            directApiProviders.some((p) => p.toLowerCase() === provider);
-          if (!isDirectTarget) return null;
+          const matchedWs = workspaces.find(
+            (w) => w.path.toLowerCase() === workingDir.trim().toLowerCase()
+          );
+          const isHybridCloudConsult =
+            !isTargetModelLocal &&
+            isTargetDirectApi &&
+            matchedWs?.policy === "hybrid_cloud_plan";
           return (
-            <div className="mb-1.5 rounded border border-amber-500/40 bg-amber-950/40 px-2 py-0.5 text-[9px] font-semibold text-amber-200">
-              @{dispatchTarget} ({activeModel}) • {DIRECT_API_CAPABILITY_BADGE}
-            </div>
+            <>
+              {isTargetDirectApi && (
+                <div className="mb-1.5 rounded border border-amber-500/40 bg-amber-950/40 px-2 py-0.5 text-[9px] font-semibold text-amber-200">
+                  @{dispatchTarget} ({activeTargetModel}) • {DIRECT_API_CAPABILITY_BADGE}
+                </div>
+              )}
+              {isHybridCloudConsult && (
+                <div className="mb-1.5 rounded border border-amber-500/50 bg-amber-950/55 px-2 py-1 text-[9px] font-semibold text-amber-200">
+                  📐 ปรึกษาแผน Cloud (Direct API) บนโปรเจกต์ Hybrid ({matchedWs.name}): บอทเปิดไฟล์ในเครื่องไม่ได้ แต่ข้อความที่คุณพิมพ์ส่งในช่องนี้จะถูกส่งไปประมวลผลบน Cloud — ห้ามวางเนื้อหาอีเมลหรือข้อมูลลับจริง
+                </div>
+              )}
+            </>
           );
         })()}
         <div className="flex items-center gap-1.5">
@@ -866,15 +945,44 @@ export function SplitTerminal({
           >
             <option value="">📌 ใช้ไดเรกทอรีประจำตัวของบอท (ค่าเริ่มต้น)</option>
             {workspaces.map((w) => {
-              const disabled = w.isPrivate && dispatchTargetIsCloudBot;
+              const pol = w.policy ?? (w.isPrivate ? "hybrid_cloud_plan" : "standard");
+              const disabledForStrict = pol === "strict_local" && !isTargetModelLocal;
+              const disabledForHybrid =
+                pol === "hybrid_cloud_plan" &&
+                !isTargetModelLocal &&
+                !isTargetDirectApi;
+              const disabled =
+                disabledForStrict ||
+                disabledForHybrid ||
+                (botLocalOnly[dispatchTarget] === false &&
+                  !isTargetModelLocal &&
+                  pol === "strict_local");
+              const icon =
+                pol === "strict_local"
+                  ? "🔒"
+                  : pol === "hybrid_cloud_plan"
+                    ? "📐"
+                    : "📁";
+              const tag =
+                pol === "strict_local"
+                  ? " [Local 100%]"
+                  : pol === "hybrid_cloud_plan"
+                    ? " [Hybrid]"
+                    : "";
+              const reason = disabledForStrict
+                ? "โปรเจกต์ล็อก 🔒 Local-Only 100% — กรุณาสลับโมเดลเป็น Local ก่อน"
+                : disabledForHybrid
+                  ? "โปรเจกต์ 📐 Hybrid — บล็อก Cloud Full-Agent (ใช้ได้เฉพาะโมเดล Local หรือปรึกษาแผนผ่าน 💬 Direct API)"
+                  : undefined;
               return (
                 <option
                   key={w.path}
                   value={w.path}
                   disabled={disabled}
-                  title={disabled ? "โปรเจกต์ลับ — ใช้ได้เฉพาะบอท Local-Only" : undefined}
+                  title={reason}
                 >
-                  {w.isPrivate ? "🔒" : "📁"} {w.name} ({w.path})
+                  {icon} {w.name}
+                  {tag} ({w.path})
                 </option>
               );
             })}

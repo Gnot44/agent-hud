@@ -3,6 +3,8 @@ import path from "node:path";
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { isPrivateTarget } from "./privacy";
+import { DEFAULT_LOCAL_MODEL } from "./models-catalog";
+import { writeRoleConfigsMirror } from "./projects-registry";
 import { scanForInjection } from "./bots";
 import { scanCommandText } from "./guardrail";
 import type {
@@ -72,6 +74,13 @@ function migrateAddBotIdColumn(db: DatabaseSync): void {
   db.exec(`ALTER TABLE agent_tasks ADD COLUMN bot_id TEXT NULL`);
 }
 
+/** Phase I additive migration: local_only INTEGER NOT NULL DEFAULT 0 on agent_role_configs. */
+function migrateAddRoleLocalOnlyColumn(db: DatabaseSync): void {
+  const cols = db.prepare(`PRAGMA table_info(agent_role_configs)`).all() as Array<{ name: string }>;
+  if (cols.some((c) => c.name === "local_only")) return;
+  db.exec(`ALTER TABLE agent_role_configs ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0`);
+}
+
 export function getDb(dbPath?: string): DatabaseSync {
   const target = dbPath ?? process.env.AGENT_HUD_DB ?? DEFAULT_DB_PATH;
   if (target !== ":memory:" && singletonDb && singletonPath === target) {
@@ -91,6 +100,7 @@ export function getDb(dbPath?: string): DatabaseSync {
   db.exec(schemaSql);
   migrateSchemaIfNeeded(db, schemaSql);
   migrateAddBotIdColumn(db);
+  migrateAddRoleLocalOnlyColumn(db);
 
   if (target !== ":memory:") {
     singletonDb = db;
@@ -99,20 +109,90 @@ export function getDb(dbPath?: string): DatabaseSync {
   return db;
 }
 
-/**
- * Phase F: single shared helper for 2-way model sync — both `/api/models` and
- * `/api/bots` upsert `agent_role_configs` through this so the `bot:<slug>` row
- * and `bot.md` frontmatter `model:` never drift apart.
- */
-export function upsertRoleConfig(roleKey: string, model: string, dbPath?: string): void {
+export const CORE_ROLE_KEYS = ["aiva", "aiva_qa", "aiva_critic"] as const;
+
+export function getRoleConfigsMap(
+  dbPath?: string
+): Record<string, { model: string; localOnly: boolean }> {
   const db = getDb(dbPath);
+  const rows = db
+    .prepare(`SELECT role_key, model, local_only FROM agent_role_configs ORDER BY role_key`)
+    .all() as Array<{ role_key: string; model: string; local_only?: number }>;
+  const out: Record<string, { model: string; localOnly: boolean }> = {};
+  for (const r of rows) {
+    out[String(r.role_key)] = {
+      model: String(r.model),
+      localOnly: Number(r.local_only ?? 0) === 1,
+    };
+  }
+  return out;
+}
+
+function syncCoreRolesJsonMirror(db: DatabaseSync): void {
+  const rows = db
+    .prepare(
+      `SELECT role_key, model, local_only FROM agent_role_configs WHERE role_key IN ('aiva', 'aiva_qa', 'aiva_critic')`
+    )
+    .all() as Array<{ role_key: string; model: string; local_only?: number }>;
+  const roles: Record<string, { model: string; local_only: boolean }> = {
+    aiva: { model: DEFAULT_LOCAL_MODEL, local_only: false },
+    aiva_qa: { model: DEFAULT_LOCAL_MODEL, local_only: false },
+    aiva_critic: { model: DEFAULT_LOCAL_MODEL, local_only: false },
+  };
+  for (const r of rows) {
+    const key = String(r.role_key);
+    roles[key] = {
+      model: String(r.model || DEFAULT_LOCAL_MODEL),
+      local_only: Number(r.local_only ?? 0) === 1,
+    };
+  }
+  writeRoleConfigsMirror(roles);
+}
+
+/**
+ * Phase F + Phase I: single shared helper for 2-way model + local_only sync.
+ * Mirrors Core Roles (`aiva`, `aiva_qa`, `aiva_critic`) to
+ * `~/.gemini/orbit-role-configs.json` so `invoke-aiva.ps1` enforces `$roleLocalOnly`
+ * even when the HUD web server is offline.
+ */
+export function upsertRoleConfig(
+  roleKey: string,
+  model: string,
+  dbPathOrOpts?: string | { dbPath?: string; localOnly?: boolean }
+): void {
+  const dbPath =
+    typeof dbPathOrOpts === "string" ? dbPathOrOpts : dbPathOrOpts?.dbPath;
+  const localOnlyOpt =
+    typeof dbPathOrOpts === "object" && dbPathOrOpts !== null
+      ? dbPathOrOpts.localOnly
+      : undefined;
+
+  const target = dbPath ?? process.env.AGENT_HUD_DB ?? DEFAULT_DB_PATH;
+  const db = getDb(dbPath);
+  const existing = db
+    .prepare(`SELECT local_only FROM agent_role_configs WHERE role_key = ?`)
+    .get(roleKey) as { local_only?: number } | undefined;
+  const localOnlyInt =
+    localOnlyOpt !== undefined
+      ? localOnlyOpt
+        ? 1
+        : 0
+      : Number(existing?.local_only ?? 0) === 1
+        ? 1
+        : 0;
+
   db.prepare(
-    `INSERT INTO agent_role_configs (role_key, model, updated_at)
-     VALUES (?, ?, ?)
+    `INSERT INTO agent_role_configs (role_key, model, local_only, updated_at)
+     VALUES (?, ?, ?, ?)
      ON CONFLICT(role_key) DO UPDATE SET
        model = excluded.model,
+       local_only = excluded.local_only,
        updated_at = excluded.updated_at`
-  ).run(roleKey, model, new Date().toISOString());
+  ).run(roleKey, model, localOnlyInt, new Date().toISOString());
+
+  if (target !== ":memory:") {
+    syncCoreRolesJsonMirror(db);
+  }
 }
 
 /**

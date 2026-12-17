@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { getDb } from "./db";
 import { isPrivateTarget, redactTaskPayloadForDb } from "./privacy";
+import { resolveProjectPolicy } from "./projects-registry";
 import { parseBotMarkdown, resolveBotsRoot, scanForInjection } from "./bots";
 import { scanCommandText } from "./guardrail";
 import { isSafeWorkingDirectory } from "./workspaces";
@@ -101,6 +102,8 @@ export function classifyDispatchFailure(
     summary = `🛑 @${opts.target} ถูกบล็อกโดย [CLOUD-LEAK AIRLOCK] — ห้ามเรียกบอทนี้ผ่าน Cloud AI เด็ดขาด (ใช้ OpenCode Desktop หรือ Agent-HUD UI แทน)`;
   } else if ((code === 2 && /LOCAL-ONLY GUARD/i.test(tail)) || /LOCAL-ONLY GUARD/i.test(tail)) {
     summary = `🔒 @${opts.target} ถูกบล็อกโดย [LOCAL-ONLY GUARD] — บอทนี้ล็อก LOCAL-ONLY ใช้ได้เฉพาะโมเดลในเครื่อง (aiva/*, vllm/*, ollama/*, local/*)`;
+  } else if ((code === 2 && /PROJECT-POLICY GUARD/i.test(tail)) || /PROJECT-POLICY GUARD/i.test(tail)) {
+    summary = `📁 @${opts.target} ถูกบล็อกโดย [PROJECT-POLICY GUARD] — โปรเจกต์นี้บังคับใช้เฉพาะโมเดล Local สำหรับการรันงานจริงในโฟลเดอร์ (สลับโมเดลเป็น Local หรือปรึกษาแผนผ่าน 💬 Direct API ในโหมด 📐 Hybrid)`;
   } else if (OFFLINE_RE.test(tail)) {
     summary =
       opts.botLocalOnly || opts.isPrivate
@@ -246,30 +249,30 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
     }
   }
 
-  // Task 2.3 (X-2) + Phase H dynamic Trusted LOCAL-ONLY guard:
+  // Task 2.3 (X-2) + Phase H/I dynamic Trusted LOCAL-ONLY & 3-Tier Project Policy guard:
   const db = getDb();
   const trust = getProviderTrustSummary();
-  const configuredBotModel = botId
-    ? ((
-        db
-          .prepare(`SELECT model FROM agent_role_configs WHERE role_key = ?`)
-          .get(`bot:${botId}`) as { model?: string } | undefined
-      )?.model ?? botModel)
-    : ((
-        db
-          .prepare(`SELECT model FROM agent_role_configs WHERE role_key = ?`)
-          .get(executor) as { model?: string } | undefined
-      )?.model ?? botModel);
+  const roleRow = db
+    .prepare(`SELECT model, local_only FROM agent_role_configs WHERE role_key = ?`)
+    .get(botId ? `bot:${botId}` : executor) as
+    | { model?: string; local_only?: number }
+    | undefined;
+  const configuredBotModel = roleRow?.model ?? botModel;
   const effectiveModel = (configuredBotModel || DEFAULT_LOCAL_MODEL).trim();
+  const roleLocalOnly = !botId && Number(roleRow?.local_only ?? 0) === 1;
+  const workerLocalOnly = botId ? botLocalOnly : roleLocalOnly;
 
-  if (
-    botLocalOnly &&
-    !isLocalModelId(
-      effectiveModel,
-      trust.trustedLocalProviders,
-      trust.untrustedOverrides
-    )
-  ) {
+  const opencodeInstalled = detectOpenCodeCliInstalled();
+  const directProvider = resolveDirectApiProvider(effectiveModel, opencodeInstalled);
+  const executionMode = directProvider ? "direct_api" : "opencode";
+  const modelIsLocal = isLocalModelId(
+    effectiveModel,
+    trust.trustedLocalProviders,
+    trust.untrustedOverrides
+  );
+  const projectPolicy = resolveProjectPolicy(workDir, cleanPrompt);
+
+  if (workerLocalOnly && !modelIsLocal) {
     return {
       status: 400,
       payload: {
@@ -279,20 +282,34 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
     };
   }
 
-  if (
-    botId &&
-    botLocalOnly === false &&
-    isPrivateTarget(workDir, cleanPrompt).isPrivate &&
-    !isLocalModelId(
-      effectiveModel,
-      trust.trustedLocalProviders,
-      trust.untrustedOverrides
-    )
-  ) {
-    return {
-      status: 400,
-      payload: { error: "cloud_bot_cannot_target_private_workspace" },
-    };
+  if (!modelIsLocal) {
+    if (projectPolicy.policy === "strict_local") {
+      return {
+        status: 400,
+        payload: {
+          error: projectPolicy.matchedKeyword
+            ? "private_keyword_requires_local_model"
+            : "strict_local_project_requires_local_model",
+          policy: projectPolicy.policy,
+          model: effectiveModel,
+        },
+      };
+    }
+    if (projectPolicy.policy === "hybrid_cloud_plan") {
+      if (executionMode !== "direct_api" || projectPolicy.matchedKeyword) {
+        return {
+          status: 400,
+          payload: {
+            error: projectPolicy.matchedKeyword
+              ? "private_keyword_requires_local_model"
+              : "hybrid_project_blocks_cloud_full_agent",
+            policy: projectPolicy.policy,
+            execution_mode: executionMode,
+            model: effectiveModel,
+          },
+        };
+      }
+    }
   }
 
   // Task 2.3 (X-5): scan the prompt for injection / high-risk patterns before
@@ -307,9 +324,8 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   const scan = scanCommandText(cleanPrompt);
 
   // Privacy choke point: local-only bots force redaction; otherwise delegate
-  // to the metadata-only privacy engine (path + prompt token scan).
-  const isPriv =
-    Boolean(botLocalOnly) || isPrivateTarget(workDir, cleanPrompt).isPrivate;
+  // to the project policy metadataOnly flag (decoupled from strict_local).
+  const isPriv = Boolean(botLocalOnly) || projectPolicy.metadataOnly;
   const firstLine = cleanPrompt.split("\n")[0].trim();
   const title =
     firstLine.length > 120
@@ -362,10 +378,6 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
     console.error("[dispatch] failed to persist task", taskId, err);
     return { status: 500, payload: { error: "Failed to persist task" } };
   }
-
-  const opencodeInstalled = detectOpenCodeCliInstalled();
-  const directProvider = resolveDirectApiProvider(effectiveModel, opencodeInstalled);
-  const executionMode = directProvider ? "direct_api" : "opencode";
 
   if (dryRun) {
     return {
@@ -432,7 +444,7 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   // score / guardrail callbacks hit the real port (3000 / 3200 / 19300).
   const hudUrl =
     process.env.AGENT_HUD_URL ||
-    `http://127.0.0.1:${process.env.HUD_PORT || "3000"}`;
+    `http://127.0.0.1:${process.env.HUD_PORT || process.env.PORT || "3000"}`;
   const args = [
     "-NoProfile",
     "-ExecutionPolicy",
@@ -499,7 +511,45 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       }
       // Task 3.2: surface the failure reason in the LIVE CONSOLE so the
       // operator instantly sees why the bot failed (offline / API key / etc).
-      if (code !== 0 && !terminalUserAction) {
+      if (code === 0 && !terminalUserAction) {
+        const cleanedReply = isPriv
+          ? ""
+          : outputTail
+              .replace(ANSI_RE, "")
+              .split(/\r?\n/)
+              .map((ln) => ln.trim())
+              .filter(
+                (ln) =>
+                  ln.length > 0 &&
+                  !/^={5,}$/.test(ln) &&
+                  !/^Delegating Task to AIVA/i.test(ln) &&
+                  !/^\[AGENT HUD\]/i.test(ln) &&
+                  !/^>\s+build\s+·/i.test(ln)
+              )
+              .join("\n")
+              .slice(-1200);
+        const firstReplyLine = cleanedReply.split("\n")[0]?.trim() || "";
+        const summary = isPriv
+          ? `[redacted] @${botId ?? target} completed`
+          : firstReplyLine
+            ? firstReplyLine.slice(0, 180)
+            : `✓ @${botId ?? target} completed`;
+        db.prepare(
+          `INSERT INTO agent_telemetry
+             (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload)
+           VALUES (?, ?, 'user', 'dialogue', ?, ?)`
+        ).run(
+          taskId,
+          executor,
+          summary,
+          JSON.stringify({
+            bot_id: botId,
+            is_private: isPriv,
+            exit_code: 0,
+            ...(cleanedReply ? { stdout: cleanedReply } : {}),
+          })
+        );
+      } else if (code !== 0 && !terminalUserAction) {
         const failure = classifyDispatchFailure(code, outputTail, {
           isPrivate: isPriv,
           botLocalOnly,

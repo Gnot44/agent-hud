@@ -279,5 +279,76 @@ class TestScrubPrivateRows(unittest.TestCase):
         self.assertEqual(payload, "")
 
 
+class TestOrbitProjectsRegistryParity(unittest.TestCase):
+    def test_orbit_projects_registry_mtime_invalidation_and_metadata_decoupling(self):
+        import os
+        import time
+
+        cfg = load_privacy_config()
+        with tempfile.TemporaryDirectory() as tmp:
+            reg_path = Path(tmp) / "orbit-projects.json"
+            prev_env = os.environ.get("AGENT_HUD_PROJECTS_FILE")
+            os.environ["AGENT_HUD_PROJECTS_FILE"] = str(reg_path)
+            try:
+                # 1. strict_local with metadata_only=False stays readable on localhost (is_private=False)
+                reg_path.write_text(
+                    json.dumps(
+                        {
+                            "version": 1,
+                            "projects": [
+                                {
+                                    "name": "internal-fleet",
+                                    "path": r"D:\Pro-manage\internal-fleet",
+                                    "policy": "strict_local",
+                                    "metadata_only": False,
+                                },
+                                {
+                                    "name": "office-ops",
+                                    "path": r"D:\Pro-manage\office-ops",
+                                    "policy": "standard",
+                                    "metadata_only": False,
+                                },
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                priv_fleet, proj_fleet = is_private_target(cfg, r"D:\Pro-manage\internal-fleet\src")
+                self.assertFalse(priv_fleet)
+                self.assertEqual(proj_fleet, "internal-fleet")
+
+                # Seed floor: office-ops stays metadata_only=True even if tampered in registry
+                priv_office, proj_office = is_private_target(cfg, r"D:\Pro-manage\office-ops")
+                self.assertTrue(priv_office)
+                self.assertEqual(proj_office, "office-ops")
+
+                # 2. Flip internal-fleet to metadata_only=True and bump mtime -> immediate invalidation!
+                reg_path.write_text(
+                    json.dumps(
+                        {
+                            "version": 1,
+                            "projects": [
+                                {
+                                    "name": "internal-fleet",
+                                    "path": r"D:\Pro-manage\internal-fleet",
+                                    "policy": "strict_local",
+                                    "metadata_only": True,
+                                }
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                future = time.time() + 5
+                os.utime(reg_path, (future, future))
+                priv_fleet_after, _ = is_private_target(cfg, r"D:\Pro-manage\internal-fleet\src")
+                self.assertTrue(priv_fleet_after)
+            finally:
+                if prev_env is None:
+                    os.environ.pop("AGENT_HUD_PROJECTS_FILE", None)
+                else:
+                    os.environ["AGENT_HUD_PROJECTS_FILE"] = prev_env
+
+
 if __name__ == "__main__":
     unittest.main()

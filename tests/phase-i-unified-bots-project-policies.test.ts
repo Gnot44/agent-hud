@@ -1,0 +1,663 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { NextRequest } from "next/server";
+import { getDb, getRoleConfigsMap, upsertRoleConfig } from "../src/lib/db";
+import { classifyDispatchFailure, executeDispatch } from "../src/lib/dispatch-runner";
+import { isPrivateTarget } from "../src/lib/privacy";
+import {
+  deleteProjectPolicy,
+  listManagedProjects,
+  resolveProjectPolicy,
+  upsertProjectPolicy,
+} from "../src/lib/projects-registry";
+import { createRoutine, listRoutines } from "../src/lib/routines";
+import { POST as postBot } from "../src/app/api/bots/route";
+import { GET as getModels, POST as postModels } from "../src/app/api/models/route";
+import {
+  DELETE as deleteProjectsApi,
+  GET as getProjectsApi,
+  POST as postProjectsApi,
+} from "../src/app/api/projects/route";
+import {
+  DELETE as deleteProvidersApi,
+  POST as postProvidersApi,
+} from "../src/app/api/providers/route";
+import { POST as postSnapshotsApi } from "../src/app/api/snapshots/route";
+
+const GATEWAY_SECRET = "c1d2e3f405162738495a6b7c8d9e0f12".repeat(2);
+
+describe("Phase I — Unified Bots & 3-Tier Project Policy Registry", () => {
+  let tmpRoot: string;
+  let prevEnv: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-phase-i-"));
+    const keys = [
+      "AGENT_HUD_DB",
+      "AGENT_HUD_BOTS_ROOT",
+      "AI_KNOWLEDGE_VAULT",
+      "AGENT_HUD_MEMORY_ROOT",
+      "AGENT_HUD_PROVIDERS_FILE",
+      "AGENT_HUD_SECRETS_FILE",
+      "AGENT_HUD_SECRETS_DIR",
+      "AGENT_HUD_OPENCODE_CONFIG",
+      "AGENT_HUD_PROJECTS_FILE",
+      "AGENT_HUD_ROLE_CONFIGS_FILE",
+      "HUD_LAN_GATEWAY_SECRET",
+      "HUD_LAN_MODE",
+    ];
+    prevEnv = {};
+    for (const k of keys) prevEnv[k] = process.env[k];
+
+    const botsRoot = path.join(tmpRoot, "bots");
+    const vaultRoot = path.join(tmpRoot, "vault");
+    const memRoot = path.join(tmpRoot, "memory");
+    const secretsDir = path.join(tmpRoot, "secrets");
+    const ocDir = path.join(tmpRoot, "opencode");
+    fs.mkdirSync(botsRoot, { recursive: true });
+    fs.mkdirSync(vaultRoot, { recursive: true });
+    fs.mkdirSync(memRoot, { recursive: true });
+    fs.mkdirSync(secretsDir, { recursive: true });
+    fs.mkdirSync(ocDir, { recursive: true });
+
+    process.env.AGENT_HUD_DB = path.join(tmpRoot, "hud.db");
+    process.env.AGENT_HUD_BOTS_ROOT = botsRoot;
+    process.env.AI_KNOWLEDGE_VAULT = vaultRoot;
+    process.env.AGENT_HUD_MEMORY_ROOT = memRoot;
+    process.env.AGENT_HUD_PROVIDERS_FILE = path.join(tmpRoot, "orbit-providers.json");
+    process.env.AGENT_HUD_SECRETS_FILE = path.join(secretsDir, "orbit-secrets.json");
+    process.env.AGENT_HUD_SECRETS_DIR = secretsDir;
+    process.env.AGENT_HUD_OPENCODE_CONFIG = path.join(ocDir, "opencode.json");
+    process.env.AGENT_HUD_PROJECTS_FILE = path.join(tmpRoot, "orbit-projects.json");
+    process.env.AGENT_HUD_ROLE_CONFIGS_FILE = path.join(tmpRoot, "orbit-role-configs.json");
+    process.env.HUD_LAN_GATEWAY_SECRET = GATEWAY_SECRET;
+    process.env.HUD_LAN_MODE = "1";
+    getDb();
+  });
+
+  afterEach(() => {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    } catch {
+      // ignore Windows SQLite WAL handle cleanup
+    }
+  });
+
+  it("enforces seed floor on office-ops, avoids false positives on office-ops-archive, and decouples strict_local from metadata_only", () => {
+    // 1. Default seed: office-ops -> hybrid_cloud_plan + metadataOnly: true + seedProtected: true
+    const officeSeed = resolveProjectPolicy("D:\\Pro-manage\\office-ops\\inbox\\runs");
+    expect(officeSeed.policy).toBe("hybrid_cloud_plan");
+    expect(officeSeed.metadataOnly).toBe(true);
+    expect(officeSeed.seedProtected).toBe(true);
+    expect(officeSeed.projectName).toBe("office-ops");
+    expect(isPrivateTarget("D:\\Pro-manage\\office-ops").isPrivate).toBe(true);
+
+    // Review Focus #1: similar directory names MUST NOT match office-ops
+    const archive = resolveProjectPolicy("D:\\Pro-manage\\office-ops-archive");
+    expect(archive.policy).toBe("standard");
+    expect(archive.metadataOnly).toBe(false);
+    expect(isPrivateTarget("D:\\Pro-manage\\office-ops-archive").isPrivate).toBe(false);
+
+    // 2. Seed floor guard: cannot downgrade office-ops to standard or metadata_only: false
+    expect(() =>
+      upsertProjectPolicy({
+        path: "D:\\Pro-manage\\office-ops",
+        policy: "standard",
+        metadata_only: true,
+      })
+    ).toThrow(/seed_project_floor_violation/);
+    expect(() =>
+      upsertProjectPolicy({
+        path: "D:\\Pro-manage\\office-ops",
+        policy: "strict_local",
+        metadata_only: false,
+      })
+    ).toThrow(/seed_project_floor_violation/);
+
+    // Upgrading office-ops to strict_local with metadata_only: true succeeds
+    const upgradedOffice = upsertProjectPolicy({
+      path: "D:\\Pro-manage\\office-ops",
+      policy: "strict_local",
+      metadata_only: true,
+    });
+    expect(upgradedOffice.policy).toBe("strict_local");
+    expect(upgradedOffice.metadata_only).toBe(true);
+    expect(resolveProjectPolicy("D:\\Pro-manage\\office-ops").policy).toBe("strict_local");
+
+    // 3. Review Focus #4: internal code project with strict_local + metadata_only: false
+    const internalRepo = "D:\\Pro-manage\\internal-fleet";
+    upsertProjectPolicy({
+      path: internalRepo,
+      policy: "strict_local",
+      metadata_only: false,
+    });
+    const resolvedInternal = resolveProjectPolicy(internalRepo);
+    expect(resolvedInternal.policy).toBe("strict_local");
+    expect(resolvedInternal.metadataOnly).toBe(false);
+    // Logs & Undo stay readable on localhost when metadata_only is false!
+    expect(isPrivateTarget(internalRepo).isPrivate).toBe(false);
+
+    // Nested child project with longest-path match overrides parent policy
+    const childSecret = path.join(internalRepo, "secret-module");
+    upsertProjectPolicy({
+      path: childSecret,
+      policy: "hybrid_cloud_plan",
+      metadata_only: true,
+    });
+    const resolvedChild = resolveProjectPolicy(path.join(childSecret, "src"));
+    expect(resolvedChild.policy).toBe("hybrid_cloud_plan");
+    expect(resolvedChild.metadataOnly).toBe(true);
+    expect(isPrivateTarget(path.join(childSecret, "src")).isPrivate).toBe(true);
+    // Bare basename fallback (Review Focus #2)
+    expect(isPrivateTarget("secret-module").isPrivate).toBe(true);
+
+    // Keyword floor always forces strict_local + metadataOnly: true
+    const kwResolved = resolveProjectPolicy(
+      internalRepo,
+      "node outlook-inbox.mjs --list"
+    );
+    expect(kwResolved.policy).toBe("strict_local");
+    expect(kwResolved.metadataOnly).toBe(true);
+    expect(kwResolved.matchedKeyword).toBe(true);
+
+    const managed = listManagedProjects();
+    expect(managed.some((p) => p.name === "internal-fleet" && p.policy === "strict_local")).toBe(
+      true
+    );
+    expect(deleteProjectPolicy(childSecret)).toBe(true);
+  });
+
+  it("persists Core Role local_only in SQLite agent_role_configs and mirrors ~/.gemini/orbit-role-configs.json", () => {
+    upsertRoleConfig("aiva", "aiva/qwen3.8-flash-next", { localOnly: true });
+    upsertRoleConfig("aiva_critic", "google/gemini-2.5-pro", { localOnly: false });
+
+    const map = getRoleConfigsMap();
+    expect(map.aiva).toEqual({
+      model: "aiva/qwen3.8-flash-next",
+      localOnly: true,
+    });
+    expect(map.aiva_critic).toEqual({
+      model: "google/gemini-2.5-pro",
+      localOnly: false,
+    });
+
+    // Updating model without specifying localOnly preserves existing localOnly = true
+    upsertRoleConfig("aiva", "aiva/qwen3.8-coder");
+    expect(getRoleConfigsMap().aiva).toEqual({
+      model: "aiva/qwen3.8-coder",
+      localOnly: true,
+    });
+
+    // Verify offline JSON mirror on disk
+    const mirrorRaw = JSON.parse(
+      fs.readFileSync(process.env.AGENT_HUD_ROLE_CONFIGS_FILE!, "utf-8")
+    ) as {
+      version: number;
+      roles: Record<string, { model: string; local_only: boolean }>;
+    };
+    expect(mirrorRaw.version).toBe(1);
+    expect(mirrorRaw.roles.aiva).toEqual({
+      model: "aiva/qwen3.8-coder",
+      local_only: true,
+    });
+    expect(mirrorRaw.roles.aiva_critic).toEqual({
+      model: "google/gemini-2.5-pro",
+      local_only: false,
+    });
+  });
+
+  it("serves Desktop-only /api/projects (403 on LAN), enforces Core Role local_only in /api/models, and reports reset_targets on provider deletion", async () => {
+    // LAN requests to /api/projects must be rejected 403
+    const lanGet = await getProjectsApi(
+      new NextRequest("http://192.168.1.10:3000/api/projects", {
+        headers: { "x-hud-lan-gateway": GATEWAY_SECRET },
+      })
+    );
+    expect(lanGet.status).toBe(403);
+
+    // Desktop GET /api/projects succeeds and marks office-ops seed_protected
+    const getRes = await getProjectsApi(
+      new NextRequest("http://localhost:3000/api/projects")
+    );
+    expect(getRes.status).toBe(200);
+    const getJson = (await getRes.json()) as {
+      projects: Array<{
+        name: string;
+        path: string;
+        policy: string;
+        metadata_only: boolean;
+        seed_protected: boolean;
+      }>;
+    };
+    expect(Array.isArray(getJson.projects)).toBe(true);
+
+    // Unsafe path rejected 400
+    const badPathRes = await postProjectsApi(
+      new NextRequest("http://localhost:3000/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          path: "C:\\Windows\\System32",
+          policy: "strict_local",
+        }),
+      })
+    );
+    expect(badPathRes.status).toBe(400);
+
+    // Seed floor violation rejected 400
+    const seedViolationRes = await postProjectsApi(
+      new NextRequest("http://localhost:3000/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          path: "D:\\Pro-manage\\office-ops",
+          policy: "standard",
+          metadata_only: false,
+        }),
+      })
+    );
+    expect(seedViolationRes.status).toBe(400);
+
+    // Register custom project via POST /api/projects and delete via DELETE /api/projects
+    const saveProjRes = await postProjectsApi(
+      new NextRequest("http://localhost:3000/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          path: "D:\\Pro-manage\\erp-internal",
+          policy: "strict_local",
+          metadata_only: false,
+        }),
+      })
+    );
+    expect(saveProjRes.status).toBe(200);
+
+    const delProjRes = await deleteProjectsApi(
+      new NextRequest(
+        `http://localhost:3000/api/projects?path=${encodeURIComponent("D:\\Pro-manage\\erp-internal")}`,
+        { method: "DELETE" }
+      )
+    );
+    expect(delProjRes.status).toBe(200);
+
+    // Core Role local_only guard on POST /api/models
+    const lockBuilderRes = await postModels(
+      new NextRequest("http://localhost:3000/api/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          role_key: "aiva",
+          model: "aiva/qwen3.8-flash-next",
+          local_only: true,
+        }),
+      })
+    );
+    expect(lockBuilderRes.status).toBe(200);
+
+    const modelsGetRes = await getModels(
+      new NextRequest("http://localhost:3000/api/models")
+    );
+    const modelsJson = (await modelsGetRes.json()) as {
+      role_local_only?: Record<string, boolean>;
+    };
+    expect(modelsJson.role_local_only?.aiva).toBe(true);
+
+    // Attempting to switch locked Core Role aiva to Cloud model fails 400
+    const badCloudSwitch = await postModels(
+      new NextRequest("http://localhost:3000/api/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          role_key: "aiva",
+          model: "opencode/deepseek-v4.1-flash-free",
+        }),
+      })
+    );
+    expect(badCloudSwitch.status).toBe(400);
+
+    // Register a Direct API provider, assign CRITIC to it, then delete provider -> reset_targets includes CRITIC
+    await postProvidersApi(
+      new NextRequest("http://localhost:3000/api/providers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "cloud-arch",
+          name: "Cloud Architect API",
+          protocol: "openai_compatible",
+          execution_mode: "direct_api",
+          base_url: "https://api.example.com/v1",
+          models: ["arch-pro"],
+          trusted_local: false,
+        }),
+      })
+    );
+    await postModels(
+      new NextRequest("http://localhost:3000/api/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          role_key: "aiva_critic",
+          model: "cloud-arch/arch-pro",
+          local_only: false,
+        }),
+      })
+    );
+    const delProvRes = await deleteProvidersApi(
+      new NextRequest("http://localhost:3000/api/providers?id=cloud-arch", {
+        method: "DELETE",
+      })
+    );
+    const delProvJson = (await delProvRes.json()) as {
+      reset_targets?: string[];
+    };
+    expect(delProvJson.reset_targets).toContain("CRITIC");
+  });
+
+  it("enforces the 3-tier dispatch matrix across Core Roles & Custom Bots, server-side snapshot basename fallback, and LAN routine redaction", async () => {
+    // Create temporary real project directories inside workspace scratch (NOT os.tmpdir())
+    const scratchBase = path.join(process.cwd(), ".tmp-phase-i-workspaces");
+    const stdDir = path.join(scratchBase, "web-marketing");
+    const hybridDir = path.join(scratchBase, "hybrid-ops");
+    const strictDir = path.join(scratchBase, "strict-core");
+    fs.mkdirSync(stdDir, { recursive: true });
+    fs.mkdirSync(hybridDir, { recursive: true });
+    fs.mkdirSync(strictDir, { recursive: true });
+
+    try {
+      upsertProjectPolicy({
+        path: stdDir,
+        policy: "standard",
+        metadata_only: false,
+      });
+      upsertProjectPolicy({
+        path: hybridDir,
+        policy: "hybrid_cloud_plan",
+        metadata_only: true,
+      });
+      upsertProjectPolicy({
+        path: strictDir,
+        policy: "strict_local",
+        metadata_only: false,
+      });
+
+      // Register a Direct API Cloud provider + a Cloud bot
+      await postProvidersApi(
+        new NextRequest("http://localhost:3000/api/providers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: "gemini-direct",
+            name: "Gemini Direct",
+            protocol: "google_gemini",
+            execution_mode: "direct_api",
+            base_url: "https://generativelanguage.googleapis.com/v1beta",
+            models: ["gemini-2.5-pro"],
+            trusted_local: false,
+          }),
+        })
+      );
+      await postBot(
+        new NextRequest("http://localhost:3000/api/bots", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            slug: "arch-consultant",
+            name: "Architect Consultant",
+            team: "command",
+            model: "gemini-direct/gemini-2.5-pro",
+            local_only: false,
+            create_only: true,
+          }),
+        })
+      );
+
+      // Set Core Role BUILDER (`aiva`) to an OpenCode Full-Agent Cloud model (`opencode/deepseek-v4.1-flash-free`)
+      upsertRoleConfig("aiva", "opencode/deepseek-v4.1-flash-free", {
+        localOnly: false,
+      });
+
+      // 1) STANDARD workspace: allows both OpenCode Cloud (@builder) and Direct API Cloud (@arch-consultant)
+      const stdFull = executeDispatch({
+        target: "builder",
+        prompt: "Refactor UI helper",
+        working_dir: stdDir,
+        dry_run: true,
+      });
+      expect(stdFull.status).toBe(200);
+      expect(stdFull.payload.execution_mode).toBe("opencode");
+
+      // 2) HYBRID workspace (Review Focus #3):
+      //    - Blocks @builder (Core Role!) using OpenCode Cloud Full-Agent!
+      const hybridFullBlocked = executeDispatch({
+        target: "builder",
+        prompt: "Review scripts in hybrid workspace",
+        working_dir: hybridDir,
+        dry_run: true,
+      });
+      expect(hybridFullBlocked.status).toBe(400);
+      expect(hybridFullBlocked.payload.error).toBe(
+        "hybrid_project_blocks_cloud_full_agent"
+      );
+
+      //    - ALLOWS @arch-consultant using Direct API Cloud (tool-less text consultation) with is_private = true!
+      const hybridDirectAllowed = executeDispatch({
+        target: "arch-consultant",
+        prompt: "Suggest clean folder architecture for weekly report templates",
+        working_dir: hybridDir,
+        dry_run: true,
+      });
+      expect(hybridDirectAllowed.status).toBe(200);
+      expect(hybridDirectAllowed.payload.execution_mode).toBe("direct_api");
+      expect(hybridDirectAllowed.payload.is_private).toBe(true);
+
+      //    - Blocks Direct API Cloud if private_path_keywords appear in prompt!
+      const hybridKwBlocked = executeDispatch({
+        target: "arch-consultant",
+        prompt: "Run outlook-inbox.mjs --list right now",
+        working_dir: hybridDir,
+        dry_run: true,
+      });
+      expect(hybridKwBlocked.status).toBe(400);
+
+      // 3) STRICT_LOCAL workspace (Review Focus #4):
+      //    - Blocks BOTH OpenCode Cloud AND Direct API Cloud!
+      const strictFullBlocked = executeDispatch({
+        target: "builder",
+        prompt: "Build module",
+        working_dir: strictDir,
+        dry_run: true,
+      });
+      expect(strictFullBlocked.status).toBe(400);
+      expect(strictFullBlocked.payload.error).toBe(
+        "strict_local_project_requires_local_model"
+      );
+
+      const strictDirectBlocked = executeDispatch({
+        target: "arch-consultant",
+        prompt: "Summarize module",
+        working_dir: strictDir,
+        dry_run: true,
+      });
+      expect(strictDirectBlocked.status).toBe(400);
+      expect(strictDirectBlocked.payload.error).toBe(
+        "strict_local_project_requires_local_model"
+      );
+
+      //    - Switch BUILDER back to Local `aiva/qwen3.8-flash-next` -> strictDir succeeds AND preserves logs (is_private = false)!
+      upsertRoleConfig("aiva", "aiva/qwen3.8-flash-next", { localOnly: false });
+      const strictLocalOk = executeDispatch({
+        target: "builder",
+        prompt: "Build strict-core module locally",
+        working_dir: strictDir,
+        dry_run: true,
+      });
+      expect(strictLocalOk.status).toBe(200);
+      expect(strictLocalOk.payload.is_private).toBe(false);
+
+      //    - LAN `/mobile` routine listing redacts `strict_local` routines even when metadata_only is false
+      const db = getDb();
+      createRoutine(db, {
+        name: "Nightly Strict Build",
+        target: "builder",
+        prompt: "INTERNAL_STRICT_PROMPT_SECRET",
+        working_dir: strictDir,
+        schedule_kind: "daily",
+      });
+      const lanRoutines = listRoutines(db, { redactPrivateForLan: true });
+      const strictRoutine = lanRoutines.find(
+        (r) => r.name === "Nightly Strict Build"
+      );
+      expect(strictRoutine?.prompt).not.toContain("INTERNAL_STRICT_PROMPT_SECRET");
+      expect(strictRoutine?.working_dir).toBe("");
+
+      // 4) Review Focus #2: POST /api/snapshots redacts via project_name even if project_dir is empty and is_private is 0
+      const snapRes = await postSnapshotsApi(
+        new NextRequest("http://localhost:3000/api/snapshots", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            executor: "aiva",
+            project_name: "hybrid-ops",
+            project_dir: "",
+            is_private: 0,
+            files: [{ path: "secret.txt", action: "modified", after: "SENSITIVE_DIFF" }],
+            diff_preview: "SENSITIVE_DIFF",
+          }),
+        })
+      );
+      const snapJson = (await snapRes.json()) as { is_private: boolean; file_count: number };
+      expect(snapJson.is_private).toBe(true);
+      expect(snapJson.file_count).toBe(0);
+
+      // Failure classifier handles [PROJECT-POLICY GUARD] cleanly
+      const classified = classifyDispatchFailure(
+        2,
+        "[PROJECT-POLICY GUARD] Blocked: project requires Trusted Local model",
+        { target: "builder", botLocalOnly: false, isPrivate: false }
+      );
+      expect(classified.summary).toContain("PROJECT-POLICY GUARD");
+    } finally {
+      fs.rmSync(scratchBase, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps invoke-aiva.ps1 pure ASCII with 0 AST errors and enforces offline role & project local-only guards (Review Focus #5)", () => {
+    const psScript = path.join(
+      process.cwd(),
+      "starter-vault",
+      "bin",
+      "invoke-aiva.ps1"
+    );
+    const rawBytes = fs.readFileSync(psScript);
+    const nonAscii = rawBytes.findIndex((b) => b > 0x7f);
+    expect(nonAscii).toBe(-1);
+
+    // AST parse check + offline enforcement checks in one isolated child workspace
+    const scratchDir = path.join(process.cwd(), ".tmp-phase-i-ps");
+    fs.mkdirSync(scratchDir, { recursive: true });
+    const promptFile = path.join(scratchDir, ".aiva-prompt.md");
+
+    try {
+      // 1) PowerShell AST parse check
+      const astCheck = spawnSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `$e = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile('${psScript.replace(/'/g, "''")}', [ref]$null, [ref]$e); if ($e.Count -gt 0) { Write-Error ($e | Out-String); exit 1 }`,
+        ],
+        { encoding: "utf-8" }
+      );
+      expect(astCheck.status).toBe(0);
+
+      // 2) Offline Core Role local_only = true blocks Cloud model with exit 2
+      upsertRoleConfig("aiva", "aiva/qwen3.8-flash-next", { localOnly: true });
+      fs.writeFileSync(promptFile, "Offline role local_only test", "utf-8");
+      const roleBlocked = spawnSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          psScript,
+          "-CallerSource",
+          "LocalHud",
+          "-WorkingDirectory",
+          scratchDir,
+          "-Role",
+          "Builder",
+          "-Model",
+          "google/gemini-2.5-pro",
+          "-HudUrl",
+          "http://127.0.0.1:19999",
+          "-TaskPromptFile",
+          promptFile,
+          "-DeletePromptFile",
+        ],
+        {
+          encoding: "utf-8",
+          env: {
+            ...process.env,
+            AIVA_ACTIVE_ROLE: "",
+            AIVA_CALL_DEPTH: "0",
+          },
+        }
+      );
+      // Note: LocalHud check requires parent node.exe; vitest worker IS node.exe, or if airlock triggers exit 5, check LOCAL-ONLY GUARD runs first or with LocalHud!
+      expect([2]).toContain(roleBlocked.status);
+      expect(roleBlocked.stdout + roleBlocked.stderr).toContain("LOCAL-ONLY GUARD");
+
+      // 3) Offline Project strict_local blocks Cloud model with exit 2 [PROJECT-POLICY GUARD]
+      upsertRoleConfig("aiva", "aiva/qwen3.8-flash-next", { localOnly: false });
+      upsertProjectPolicy({
+        path: scratchDir,
+        policy: "hybrid_cloud_plan",
+        metadata_only: false,
+      });
+      fs.writeFileSync(promptFile, "Offline project policy test", "utf-8");
+      const projBlocked = spawnSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          psScript,
+          "-WorkingDirectory",
+          scratchDir,
+          "-Role",
+          "Builder",
+          "-Model",
+          "google/gemini-2.5-pro",
+          "-HudUrl",
+          "http://127.0.0.1:19999",
+          "-TaskPromptFile",
+          promptFile,
+          "-DeletePromptFile",
+        ],
+        {
+          encoding: "utf-8",
+          env: {
+            ...process.env,
+            AIVA_ACTIVE_ROLE: "",
+            AIVA_CALL_DEPTH: "0",
+          },
+        }
+      );
+      expect(projBlocked.status).toBe(2);
+      expect(projBlocked.stdout + projBlocked.stderr).toContain(
+        "PROJECT-POLICY GUARD"
+      );
+    } finally {
+      fs.rmSync(scratchDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});

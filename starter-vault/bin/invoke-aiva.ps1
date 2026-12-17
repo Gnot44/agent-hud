@@ -403,6 +403,41 @@ $botExclusiveSkillFiles = @()
 $personaBody = ""
 $BotModelLocked = $false
 
+function Get-TrustedLocalProviders {
+    $trusted = @('aiva', 'local', 'vllm', 'ollama')
+    $orbitProvFile = if ($env:AGENT_HUD_PROVIDERS_FILE) { $env:AGENT_HUD_PROVIDERS_FILE } else { Join-Path $HOME '.gemini\orbit-providers.json' }
+    if (Test-Path -LiteralPath $orbitProvFile) {
+        try {
+            $orbitProvJson = Get-Content -LiteralPath $orbitProvFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($orbitProvJson -and $orbitProvJson.providers) {
+                foreach ($op in $orbitProvJson.providers) {
+                    $opId = ([string]$op.id).Trim().ToLower()
+                    if (-not $opId) { continue }
+                    $opEnabled = ($null -eq $op.enabled) -or ([bool]$op.enabled)
+                    if ($opEnabled -and ([bool]$op.trusted_local)) {
+                        if ($trusted -notcontains $opId) { $trusted += $opId }
+                    } elseif ($opEnabled -and (-not ([bool]$op.trusted_local))) {
+                        $trusted = @($trusted | Where-Object { $_ -ne $opId })
+                    }
+                }
+            }
+        } catch {
+            # Keep built-in local providers list when orbit-providers.json is unreadable
+        }
+    }
+    return $trusted
+}
+
+function Test-IsTrustedLocalModel([string]$ModelId) {
+    if ([string]::IsNullOrWhiteSpace($ModelId)) { return $false }
+    $slashIdx = $ModelId.IndexOf('/')
+    if ($slashIdx -le 0) { return $false }
+    $prov = $ModelId.Substring(0, $slashIdx).Trim().ToLower()
+    if (-not $prov) { return $false }
+    $trustedList = Get-TrustedLocalProviders
+    return ($trustedList -contains $prov)
+}
+
 if (-not [string]::IsNullOrWhiteSpace($Bot)) {
     if ($Bot -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$') {
         throw "Invalid -Bot slug: '$Bot' (allowed: letters, digits, hyphen, underscore; max 64 chars)."
@@ -459,30 +494,7 @@ if (-not [string]::IsNullOrWhiteSpace($Bot)) {
         # local_only bots: built-in local models OR user-configured trusted_local providers in orbit-providers.json
         $BotModelLocked = $true
         if (-not $explicitModel -and $botModel) { $Model = $botModel }
-        $trustedProviders = @('aiva', 'local', 'vllm', 'ollama')
-        $orbitProvFile = if ($env:AGENT_HUD_PROVIDERS_FILE) { $env:AGENT_HUD_PROVIDERS_FILE } else { Join-Path $HOME '.gemini\orbit-providers.json' }
-        if (Test-Path -LiteralPath $orbitProvFile) {
-            try {
-                $orbitProvJson = Get-Content -LiteralPath $orbitProvFile -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($orbitProvJson -and $orbitProvJson.providers) {
-                    foreach ($op in $orbitProvJson.providers) {
-                        $opId = ([string]$op.id).Trim().ToLower()
-                        if (-not $opId) { continue }
-                        $opEnabled = ($null -eq $op.enabled) -or ([bool]$op.enabled)
-                        if ($opEnabled -and ([bool]$op.trusted_local)) {
-                            if ($trustedProviders -notcontains $opId) { $trustedProviders += $opId }
-                        } elseif ($opEnabled -and (-not ([bool]$op.trusted_local))) {
-                            $trustedProviders = @($trustedProviders | Where-Object { $_ -ne $opId })
-                        }
-                    }
-                }
-            } catch {
-                # Keep built-in local providers list when orbit-providers.json is unreadable
-            }
-        }
-        $modelSlash = $Model.IndexOf('/')
-        $modelProv = if ($modelSlash -gt 0) { $Model.Substring(0, $modelSlash).Trim().ToLower() } else { '' }
-        if ((-not $modelProv) -or ($trustedProviders -notcontains $modelProv)) {
+        if (-not (Test-IsTrustedLocalModel $Model)) {
             Write-Host "[LOCAL-ONLY GUARD] Bot '$Bot' is local_only - untrusted model '$Model' rejected (use aiva/*, vllm/*, ollama/*, local/*, or mark the provider Trusted LOCAL-ONLY in Orbit Studio)." -ForegroundColor Red
             exit 2
         }
@@ -500,7 +512,34 @@ $memFile = if ($Bot) {
 } else {
     Join-Path (Join-Path $HOME ".gemini\memory\projects\$safeProjSlug") 'builder-lessons.md'
 }
-# Confidential privacy boundary: local_only bots and configured private_projects are Metadata-Only
+
+# --- Phase I: Offline Core-Role local_only & model mirror (~/.gemini/orbit-role-configs.json) ---
+$roleLocalOnly = $false
+if (-not $Bot) {
+    $roleCfgFile = if ($env:AGENT_HUD_ROLE_CONFIGS_FILE) { $env:AGENT_HUD_ROLE_CONFIGS_FILE } else { Join-Path $HOME '.gemini\orbit-role-configs.json' }
+    if (Test-Path -LiteralPath $roleCfgFile) {
+        try {
+            $roleCfgJson = Get-Content -LiteralPath $roleCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($roleCfgJson -and $roleCfgJson.roles) {
+                $roleEntry = $roleCfgJson.roles.$HudExecutor
+                if ($roleEntry) {
+                    $roleLocalOnly = [bool]$roleEntry.local_only
+                    if ((-not $explicitModel) -and $roleEntry.model) {
+                        $Model = [string]$roleEntry.model
+                    }
+                }
+            }
+        } catch {
+            # Keep defaults when orbit-role-configs.json is unreadable
+        }
+    }
+    if ($roleLocalOnly -and (-not (Test-IsTrustedLocalModel $Model))) {
+        Write-Host "[LOCAL-ONLY GUARD] Core role '$Role' ($HudExecutor) is locked to LOCAL-ONLY - untrusted model '$Model' rejected (use aiva/*, vllm/*, ollama/*, local/*, or mark the provider Trusted LOCAL-ONLY in Orbit Studio)." -ForegroundColor Red
+        exit 2
+    }
+}
+
+# --- Phase I: Project Policy & Confidential Metadata-Only resolution (~/.gemini/orbit-projects.json + privacy-config.json seed) ---
 $privProjects = @('office-ops')
 $privKeywords = @('outlook-inbox.mjs', 'run-weekly-draft.mjs', 'aiva-edge-profile')
 $privCfgCandidates = @()
@@ -521,21 +560,64 @@ if ($privCfgFile) {
         # Keep default private markers when config is unreadable
     }
 }
-$normSegments = @(($WorkingDirectory -replace '/', '\').ToLower().Split(@('\'), [System.StringSplitOptions]::RemoveEmptyEntries))
-$matchedPrivateProj = $false
-foreach ($pp in $privProjects) {
-    if ($pp -and ($normSegments -contains $pp)) { $matchedPrivateProj = $true; break }
-}
-if (-not $matchedPrivateProj) {
-    $lowerProbe = ("$WorkingDirectory $TaskPrompt").ToLower()
-    foreach ($kw in $privKeywords) {
-        if ($kw -and $lowerProbe.Contains($kw)) { $matchedPrivateProj = $true; break }
+
+$projPolicy = 'standard'
+$projMetadataOnly = $false
+$normWorkDir = ($WorkingDirectory -replace '/', '\').TrimEnd('\').ToLower()
+$orbitProjFile = if ($env:AGENT_HUD_PROJECTS_FILE) { $env:AGENT_HUD_PROJECTS_FILE } else { Join-Path $HOME '.gemini\orbit-projects.json' }
+if (Test-Path -LiteralPath $orbitProjFile) {
+    try {
+        $orbitProjJson = Get-Content -LiteralPath $orbitProjFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($orbitProjJson -and $orbitProjJson.projects) {
+            $bestLen = -1
+            foreach ($pe in $orbitProjJson.projects) {
+                $pePath = ([string]$pe.path -replace '/', '\').TrimEnd('\').ToLower()
+                if (-not $pePath) { continue }
+                if (($normWorkDir -eq $pePath) -or $normWorkDir.StartsWith($pePath + '\')) {
+                    if ($pePath.Length -gt $bestLen) {
+                        $bestLen = $pePath.Length
+                        $candPol = ([string]$pe.policy).Trim().ToLower()
+                        if ($candPol -in @('standard', 'hybrid_cloud_plan', 'strict_local')) {
+                            $projPolicy = $candPol
+                        }
+                        $projMetadataOnly = [bool]$pe.metadata_only
+                    }
+                }
+            }
+        }
+    } catch {
+        # Fail closed to seed privacy-config.json below when orbit-projects.json is unreadable
     }
 }
-$isPrivateCtx = $botLocalOnly -or $matchedPrivateProj
 
-# --- [CLOUD-LEAK AIRLOCK] Block confidential local_only / private_projects stdout from Cloud AI callers ---
-if ($isPrivateCtx) {
+$normSegments = @(($WorkingDirectory -replace '/', '\').ToLower().Split(@('\'), [System.StringSplitOptions]::RemoveEmptyEntries))
+foreach ($pp in $privProjects) {
+    if ($pp -and ($normSegments -contains $pp)) {
+        $projMetadataOnly = $true
+        if ($projPolicy -eq 'standard') { $projPolicy = 'hybrid_cloud_plan' }
+        break
+    }
+}
+$lowerProbe = ("$WorkingDirectory $TaskPrompt").ToLower()
+foreach ($kw in $privKeywords) {
+    if ($kw -and $lowerProbe.Contains($kw)) {
+        $projMetadataOnly = $true
+        $projPolicy = 'strict_local'
+        break
+    }
+}
+
+# invoke-aiva.ps1 launches opencode-cli Full-Agent (with disk/shell tools), so both hybrid_cloud_plan and strict_local require a Trusted Local model
+if (($projPolicy -in @('hybrid_cloud_plan', 'strict_local')) -and (-not (Test-IsTrustedLocalModel $Model))) {
+    Write-Host "[PROJECT-POLICY GUARD] Blocked: project '$projName' policy is '$projPolicy' and requires a Trusted Local model for Full-Agent execution (untrusted model '$Model' rejected)." -ForegroundColor Red
+    exit 2
+}
+
+$isPrivateCtx = $botLocalOnly -or $projMetadataOnly
+$isAirlockedCtx = $botLocalOnly -or $roleLocalOnly -or $projMetadataOnly -or ($projPolicy -eq 'strict_local')
+
+# --- [CLOUD-LEAK AIRLOCK] Block confidential local_only / metadata_only / strict_local stdout from Cloud AI callers ---
+if ($isAirlockedCtx) {
     $ancestors = @()
     $curPid = $PID
     for ($hop = 0; ($hop -lt 7) -and ($curPid -gt 0); $hop++) {
@@ -698,6 +780,14 @@ try {
             if ($gate -and $gate.preferred_model -and (-not $explicitModel) -and (-not $BotModelLocked)) {
                 $Model = [string]$gate.preferred_model
                 Write-Host "[AGENT HUD] Using HUD preferred model: $Model" -ForegroundColor Cyan
+                if (($botLocalOnly -or $roleLocalOnly) -and (-not (Test-IsTrustedLocalModel $Model))) {
+                    Write-Host "[LOCAL-ONLY GUARD] Worker is locked to LOCAL-ONLY - HUD preferred model '$Model' rejected." -ForegroundColor Red
+                    exit 2
+                }
+                if (($projPolicy -in @('hybrid_cloud_plan', 'strict_local')) -and (-not (Test-IsTrustedLocalModel $Model))) {
+                    Write-Host "[PROJECT-POLICY GUARD] Blocked: project '$projName' policy '$projPolicy' rejected HUD preferred model '$Model'." -ForegroundColor Red
+                    exit 2
+                }
             }
             if ($gate -and (-not $gate.allowed) -and $gate.task_id) {
                 Write-Host "[AGENT HUD GUARDRAIL] Risk=$($gate.risk_level.ToUpper()) - Waiting for Allow / Edit / Deny on $HudUrl ..." -ForegroundColor Yellow

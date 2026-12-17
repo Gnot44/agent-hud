@@ -230,7 +230,12 @@ export async function POST(req: NextRequest) {
   const joinedFiles = usingPsContract
     ? psEntries.map((f) => f.path).join(" ")
     : files.map((f) => f.path).join(" ");
-  const privacy = isPrivateTarget(projectDir, `${joinedFiles} ${diffPreview}`);
+  const rawProjectName =
+    typeof body.project_name === "string" ? body.project_name.trim() : "";
+  const privacy = isPrivateTarget(
+    projectDir || rawProjectName,
+    `${joinedFiles} ${diffPreview}`
+  );
   const explicitPriv =
     body.is_private === true ||
     body.is_private === 1 ||

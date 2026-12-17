@@ -336,11 +336,18 @@ export function ProvidersStudioPanel({
       const data = (await res.json()) as {
         ok?: boolean;
         reset_bots?: string[];
+        reset_targets?: string[];
       };
       if (res.ok) {
+        const targets =
+          Array.isArray(data.reset_targets) && data.reset_targets.length > 0
+            ? data.reset_targets
+            : Array.isArray(data.reset_bots) && data.reset_bots.length > 0
+              ? data.reset_bots
+              : [];
         const resetNote =
-          Array.isArray(data.reset_bots) && data.reset_bots.length > 0
-            ? ` (รีเซ็ตโมเดลของบอท: ${data.reset_bots.join(", ")})`
+          targets.length > 0
+            ? ` (รีเซ็ตโมเดลกลับเป็น Local เริ่มต้น: ${targets.join(", ")})`
             : "";
         setStatusMsg({
           ok: true,

@@ -526,10 +526,11 @@ export function upsertOrbitProvider(input: {
 export function deleteOrbitProvider(providerId: string): {
   deleted: boolean;
   reset_bots: string[];
+  reset_targets: string[];
 } {
   const id = providerId.trim().toLowerCase();
   if (!PROVIDER_ID_RE.test(id)) {
-    return { deleted: false, reset_bots: [] };
+    return { deleted: false, reset_bots: [], reset_targets: [] };
   }
   const list = readOrbitProviders();
   const next = list.filter((p) => p.id !== id);
@@ -570,6 +571,12 @@ export function deleteOrbitProvider(providerId: string): {
   }
 
   // 2) Cascade-reset any remaining `agent_role_configs` rows pointing to `<id>/`
+  const resetTargets = new Set<string>([...resetBots].map((s) => `@${s}`));
+  const coreLabelMap: Record<string, string> = {
+    aiva: "BUILDER",
+    aiva_qa: "QA",
+    aiva_critic: "CRITIC",
+  };
   try {
     const db = getDb();
     const rows = db
@@ -579,7 +586,11 @@ export function deleteOrbitProvider(providerId: string): {
       if (String(r.model).toLowerCase().startsWith(prefix)) {
         upsertRoleConfig(r.role_key, DEFAULT_LOCAL_MODEL);
         if (r.role_key.startsWith("bot:")) {
-          resetBots.add(r.role_key.slice(4));
+          const slug = r.role_key.slice(4);
+          resetBots.add(slug);
+          resetTargets.add(`@${slug}`);
+        } else if (coreLabelMap[r.role_key]) {
+          resetTargets.add(coreLabelMap[r.role_key]);
         }
       }
     }
@@ -587,7 +598,11 @@ export function deleteOrbitProvider(providerId: string): {
     // ignore
   }
 
-  return { deleted, reset_bots: [...resetBots].sort() };
+  return {
+    deleted,
+    reset_bots: [...resetBots].sort(),
+    reset_targets: [...resetTargets].sort(),
+  };
 }
 
 /** Resolves the absolute path to `opencode-cli.exe` (or `opencode-cli`), or null if absent. */

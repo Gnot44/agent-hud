@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { resolveProjectPolicy } from "./projects-registry";
 
 /**
  * Metadata-Only Privacy Engine (TypeScript mirror of collector/privacy.py).
@@ -60,10 +61,12 @@ export function loadPrivacyConfig(configPath = DEFAULT_PRIVACY_CONFIG_PATH): Pri
   return cfg;
 }
 
+export const loadSeedPrivacyConfig = loadPrivacyConfig;
+
 const PATH_SEPARATORS = /[/\\*?<>|"']/g;
 const TOKEN_SPLIT = /[\s,;=()[\]{}&+^%$#@!~`:@]+/;
 
-function tokens(text: string): string[] {
+export function tokenizePrivacyText(text: string): string[] {
   return text
     .toLowerCase()
     .replace(PATH_SEPARATORS, " ")
@@ -87,27 +90,11 @@ export function isPrivateTarget(
   directory?: string | null,
   text?: string | null
 ): { isPrivate: boolean; projectName: string | null } {
-  const cfg = loadPrivacyConfig();
-  if (directory) {
-    const segments = new Set(tokens(directory));
-    for (const project of cfg.privateProjects) {
-      if (segments.has(project)) return { isPrivate: true, projectName: project };
-    }
-  }
-  const combined = [directory, text].filter((v): v is string => Boolean(v)).join(" ");
-  if (combined) {
-    const found = new Set(tokens(combined));
-    for (const project of cfg.privateProjects) {
-      if (found.has(project)) return { isPrivate: true, projectName: project };
-    }
-    const lowered = combined.toLowerCase();
-    for (const keyword of cfg.privatePathKeywords) {
-      if (lowered.includes(keyword)) {
-        return { isPrivate: true, projectName: cfg.privateProjects[0] ?? null };
-      }
-    }
-  }
-  return { isPrivate: false, projectName: directory ? extractProjectName(directory) : null };
+  const resolved = resolveProjectPolicy(directory, text);
+  return {
+    isPrivate: resolved.metadataOnly,
+    projectName: resolved.projectName,
+  };
 }
 
 /**

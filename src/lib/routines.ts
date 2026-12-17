@@ -4,6 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { getDb } from "./db";
 import { isPrivateTarget } from "./privacy";
+import { resolveProjectPolicy } from "./projects-registry";
 import { resolveBotsRoot, scanForInjection } from "./bots";
 import { isSafeWorkingDirectory } from "./workspaces";
 import { executeDispatch, parseBotFrontMatter } from "./dispatch-runner";
@@ -167,7 +168,11 @@ export function listRoutines(
     .all() as unknown as RoutineRow[];
   return rows.map((row) => {
     const routine = mapRoutineRow(row);
-    if (opts?.redactPrivateForLan && routine.is_private) {
+    const shouldRedactForLan =
+      routine.is_private ||
+      resolveProjectPolicy(routine.working_dir, routine.prompt).policy ===
+        "strict_local";
+    if (opts?.redactPrivateForLan && shouldRedactForLan) {
       routine.prompt = REDACTED_PROMPT;
       routine.working_dir = "";
     }

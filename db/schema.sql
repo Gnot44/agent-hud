@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS agent_heartbeats (
 CREATE TABLE IF NOT EXISTS agent_role_configs (
   role_key TEXT PRIMARY KEY,
   model TEXT NOT NULL,
+  local_only INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
 
