@@ -13,6 +13,7 @@ import {
   detectOpenCodeCliInstalled,
   getProviderTrustSummary,
   listOrbitProvidersPublic,
+  readOpenCodeAndOrbitCatalog,
   readProviderSecretInternal,
   sanitizeModelIds,
   upsertOrbitProvider,
@@ -92,9 +93,14 @@ export async function GET(req: NextRequest) {
   const lanBlocked = rejectIfLanRequest(req);
   if (lanBlocked) return lanBlocked;
 
+  const forceRefresh = req.nextUrl.searchParams.get("refresh") === "1";
   const trust = getProviderTrustSummary();
+  const { opencodeLiveProviders, connectedProviders } =
+    readOpenCodeAndOrbitCatalog({ forceRefresh });
   return NextResponse.json({
     providers: listOrbitProvidersPublic(),
+    opencode_live_providers: opencodeLiveProviders,
+    connected_providers: connectedProviders,
     presets: PROVIDER_PRESETS,
     opencode_installed: detectOpenCodeCliInstalled(),
     trusted_local_providers: trust.trustedLocalProviders,

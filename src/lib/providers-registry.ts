@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +19,16 @@ import {
 
 export const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
+const LIVE_MODELS_CACHE_TTL_MS = 15_000;
+
+let liveModelsCache: {
+  at: number;
+  providers: Record<string, string[]>;
+} | null = null;
+
+export function invalidateOpenCodeModelsCache(): void {
+  liveModelsCache = null;
+}
 
 export interface OrbitProviderEntry {
   id: string;
@@ -499,6 +510,7 @@ export function upsertOrbitProvider(input: {
 
   writeOrbitProviders(list);
   syncProviderToOpenCode(entry);
+  invalidateOpenCodeModelsCache();
 
   return {
     ...entry,
@@ -527,6 +539,7 @@ export function deleteOrbitProvider(providerId: string): {
   }
   deleteProviderSecret(id);
   removeProviderFromOpenCode(id);
+  invalidateOpenCodeModelsCache();
 
   const prefix = `${id}/`;
   const resetBots = new Set<string>();
@@ -577,14 +590,150 @@ export function deleteOrbitProvider(providerId: string): {
   return { deleted, reset_bots: [...resetBots].sort() };
 }
 
+/** Resolves the absolute path to `opencode-cli.exe` (or `opencode-cli`), or null if absent. */
+export function resolveOpenCodeCliPath(): string | null {
+  const testOverride = process.env.AGENT_HUD_OPENCODE_CLI?.trim();
+  if (testOverride === "0" || testOverride === "false") return null;
+  if (testOverride && testOverride !== "1" && testOverride !== "true") {
+    return fs.existsSync(testOverride) ? testOverride : null;
+  }
+
+  const envCli = process.env.OPENCODE_CLI?.trim();
+  if (envCli && fs.existsSync(envCli)) return envCli;
+
+  const localAppData = process.env.LOCALAPPDATA || "";
+  if (localAppData) {
+    const candidate = path.join(
+      localAppData,
+      "Programs",
+      "ai.opencode.desktop",
+      "resources",
+      "opencode-cli.exe"
+    );
+    if (fs.existsSync(candidate)) return candidate;
+  }
+
+  const appData = process.env.APPDATA || "";
+  if (appData) {
+    const cliRoot = path.join(appData, "ai.opencode.desktop", "cli");
+    if (fs.existsSync(cliRoot)) {
+      try {
+        let newestPath: string | null = null;
+        let newestMtime = -1;
+        const stack = [cliRoot];
+        while (stack.length > 0) {
+          const cur = stack.pop()!;
+          for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+            const full = path.join(cur, ent.name);
+            if (ent.isFile() && /^opencode-cli(\.exe)?$/i.test(ent.name)) {
+              const mtime = fs.statSync(full).mtimeMs;
+              if (mtime > newestMtime) {
+                newestMtime = mtime;
+                newestPath = full;
+              }
+            } else if (ent.isDirectory()) {
+              stack.push(full);
+            }
+          }
+        }
+        if (newestPath) return newestPath;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const pathEnv = process.env.PATH || "";
+  const exts = process.platform === "win32" ? [".exe", ".cmd", ""] : [""];
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      try {
+        const candidate = path.join(dir, `opencode-cli${ext}`);
+        if (fs.existsSync(candidate)) return candidate;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return null;
+}
+
+function parseOpenCodeModelsLines(raw: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const clean = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  for (const rawLine of clean.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.includes(" ")) continue;
+    const slash = line.indexOf("/");
+    if (slash <= 0) continue;
+    const provider = line.slice(0, slash).trim();
+    const modelPart = line.slice(slash + 1).trim();
+    if (!PROVIDER_ID_RE.test(provider.toLowerCase()) || !MODEL_ID_RE.test(modelPart)) {
+      continue;
+    }
+    const pid = provider.toLowerCase();
+    const ref = `${pid}/${modelPart}`;
+    const list = out[pid] ?? [];
+    if (!list.includes(ref)) list.push(ref);
+    out[pid] = list;
+  }
+  return out;
+}
+
 /**
- * Reads both OpenCode V1 (`provider`) and V2 (`providers`) config blocks while
- * honoring `disabled_providers`, plus Orbit-configured providers & auth keys.
- * NEVER reads or returns secret values.
+ * Queries `opencode-cli models` (15s cached) so providers connected via the
+ * OpenCode Desktop UI (e.g. Google API key, OpenCode Console, Anthropic, etc.
+ * stored in OpenCode v2's internal credential store) appear automatically in
+ * Orbit Studio with zero secret exposure.
  */
-export function readOpenCodeAndOrbitCatalog(): {
+export function discoverOpenCodeLiveModels(
+  forceRefresh = false
+): Record<string, string[]> {
+  const mockOutput = process.env.AGENT_HUD_OPENCODE_MODELS_OUTPUT;
+  if (typeof mockOutput === "string") {
+    return parseOpenCodeModelsLines(mockOutput);
+  }
+  // Keep Vitest hermetic unless AGENT_HUD_OPENCODE_MODELS_OUTPUT is set
+  if (process.env.VITEST) {
+    return {};
+  }
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    liveModelsCache &&
+    now - liveModelsCache.at < LIVE_MODELS_CACHE_TTL_MS
+  ) {
+    return liveModelsCache.providers;
+  }
+  const cliPath = resolveOpenCodeCliPath();
+  if (!cliPath) return {};
+  try {
+    const stdout = execFileSync(cliPath, ["models"], {
+      encoding: "utf-8",
+      timeout: 4500,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const parsed = parseOpenCodeModelsLines(stdout);
+    liveModelsCache = { at: now, providers: parsed };
+    return parsed;
+  } catch {
+    return liveModelsCache?.providers ?? {};
+  }
+}
+
+/**
+ * Reads OpenCode V1 (`provider`), V2 (`providers`), live `opencode-cli models`
+ * (OpenCode Desktop UI integrations), and Orbit-configured providers while
+ * honoring `disabled_providers`. NEVER reads or returns secret values.
+ */
+export function readOpenCodeAndOrbitCatalog(opts?: {
+  forceRefresh?: boolean;
+}): {
   providers: Record<string, string[]>;
   connectedProviders: string[];
+  opencodeLiveProviders: Record<string, string[]>;
 } {
   const providers: Record<string, string[]> = {};
   const connected = new Set<string>();
@@ -626,7 +775,21 @@ export function readOpenCodeAndOrbitCatalog(): {
     // ignore missing or malformed opencode.json
   }
 
-  // OpenCode auth.json keys (keys only — never values)
+  // Live OpenCode Desktop v2 integrations (`opencode-cli models`)
+  const rawLive = discoverOpenCodeLiveModels(opts?.forceRefresh === true);
+  const opencodeLiveProviders: Record<string, string[]> = {};
+  for (const [pid, refs] of Object.entries(rawLive)) {
+    if (disabled.has(pid.toLowerCase())) continue;
+    opencodeLiveProviders[pid] = refs;
+    connected.add(pid);
+    const list = providers[pid] ?? [];
+    for (const ref of refs) {
+      if (!list.includes(ref)) list.push(ref);
+    }
+    providers[pid] = list;
+  }
+
+  // Legacy OpenCode auth.json keys (keys only — never values)
   for (const authPath of [
     path.join(os.homedir(), ".local", "share", "opencode", "auth.json"),
     path.join(os.homedir(), ".config", "opencode", "auth.json"),
@@ -673,63 +836,13 @@ export function readOpenCodeAndOrbitCatalog(): {
   return {
     providers,
     connectedProviders: [...connected].sort(),
+    opencodeLiveProviders,
   };
 }
 
 /** Detects whether `opencode-cli.exe` (or `opencode-cli`) is available on this machine. */
 export function detectOpenCodeCliInstalled(): boolean {
   const testOverride = process.env.AGENT_HUD_OPENCODE_CLI?.trim();
-  if (testOverride === "0" || testOverride === "false") return false;
   if (testOverride === "1" || testOverride === "true") return true;
-  if (testOverride && fs.existsSync(testOverride)) return true;
-
-  const envCli = process.env.OPENCODE_CLI?.trim();
-  if (envCli && fs.existsSync(envCli)) return true;
-
-  const localAppData = process.env.LOCALAPPDATA || "";
-  if (localAppData) {
-    const candidate = path.join(
-      localAppData,
-      "Programs",
-      "ai.opencode.desktop",
-      "resources",
-      "opencode-cli.exe"
-    );
-    if (fs.existsSync(candidate)) return true;
-  }
-
-  const appData = process.env.APPDATA || "";
-  if (appData) {
-    const cliRoot = path.join(appData, "ai.opencode.desktop", "cli");
-    if (fs.existsSync(cliRoot)) {
-      try {
-        const stack = [cliRoot];
-        while (stack.length > 0) {
-          const cur = stack.pop()!;
-          for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
-            if (ent.isFile() && /^opencode-cli(\.exe)?$/i.test(ent.name)) {
-              return true;
-            }
-            if (ent.isDirectory()) stack.push(path.join(cur, ent.name));
-          }
-        }
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  const pathEnv = process.env.PATH || "";
-  const exts = process.platform === "win32" ? [".exe", ".cmd", ""] : [""];
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue;
-    for (const ext of exts) {
-      try {
-        if (fs.existsSync(path.join(dir, `opencode-cli${ext}`))) return true;
-      } catch {
-        // ignore
-      }
-    }
-  }
-  return false;
+  return resolveOpenCodeCliPath() !== null;
 }

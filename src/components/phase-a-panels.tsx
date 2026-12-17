@@ -593,12 +593,13 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
       (b) => b.slug === memSlug.trim() && b.memory_policy === "zero_memory"
     );
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (forceRefreshModels = false) => {
     setLoadError(null);
     try {
+      const modelsUrl = forceRefreshModels ? "/api/models?refresh=1" : "/api/models";
       const [botsData, modelsRes, scoresRes, vaultRes] = await Promise.all([
         fetchBotsCached(),
-        fetch("/api/models", { cache: "no-store" }),
+        fetch(modelsUrl, { cache: "no-store" }),
         fetch("/api/scores", { cache: "no-store" }),
         fetch("/api/vault/status", { cache: "no-store" }),
       ]);
@@ -1284,21 +1285,37 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
       {/* Bot roster */}
       {showSection("bots") && (
       <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
-        <div className="mb-1.5 flex items-center justify-between">
-          <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
-            Bot Roster{" "}
-            <span className="rounded bg-slate-800 px-1.5 font-mono text-[9px] text-slate-400">
-              {bots.length}
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+              Bot Roster{" "}
+              <span className="rounded bg-slate-800 px-1.5 font-mono text-[9px] text-slate-400">
+                {bots.length}
+              </span>
+            </h3>
+            <span className="text-[9px] text-slate-500">
+              (บอท 🔒 LOCAL-ONLY จะแสดงเฉพาะโมเดล Local; บอททั่วไป/Marketing เลือก Cloud Model ได้ครบ)
             </span>
-          </h3>
-          <button
-            type="button"
-            className={BTN_CLS}
-            onClick={() => setShowNewBot((v) => !v)}
-          >
-            <Plus className="h-3 w-3" />
-            New Bot
-          </button>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              className={BTN_CLS}
+              title="ดึงรายชื่อโมเดลที่เพิ่งเพิ่มใน OpenCode Desktop ล่าสุด"
+              onClick={() => void loadAll(true)}
+            >
+              <RefreshCw className="h-3 w-3" />
+              ซิงก์โมเดล
+            </button>
+            <button
+              type="button"
+              className={BTN_CLS}
+              onClick={() => setShowNewBot((v) => !v)}
+            >
+              <Plus className="h-3 w-3" />
+              New Bot
+            </button>
+          </div>
         </div>
 
         {bots.length === 0 && !showNewBot && (
@@ -1441,7 +1458,12 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
                     {/* Phase F: inline per-bot model selector (2-way sync with bot.md) */}
                     <select
                       aria-label={`Model ของ ${bot.slug}`}
-                      className="w-36 rounded border border-slate-700 bg-slate-950 px-1 py-0.5 font-mono text-[9px] text-slate-200 focus:border-cyan-500/60 focus:outline-none"
+                      title={
+                        botLocalOnly
+                          ? "บอทนี้ล็อก 🔒 LOCAL-ONLY จึงแสดงเฉพาะโมเดล Local — หากต้องการใช้ Google/Cloud ให้กด ✏️ Edit ปลด local_only ก่อน"
+                          : `เลือกโมเดลของ @${bot.slug}`
+                      }
+                      className="w-48 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[9px] text-slate-200 focus:border-cyan-500/60 focus:outline-none"
                       value={
                         roleModels[roleKey] ??
                         (typeof bot.model === "string" && bot.model
@@ -2211,7 +2233,7 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
 
       {/* Phase H: AI Models & API Providers Studio */}
       {showSection("providers") && (
-        <ProvidersStudioPanel onProvidersChanged={() => void loadAll()} />
+        <ProvidersStudioPanel onProvidersChanged={() => void loadAll(true)} />
       )}
 
       {/* Phase F: Routines — Paused-by-Default scheduler */}

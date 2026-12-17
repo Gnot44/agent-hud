@@ -37,6 +37,7 @@ describe("Phase H — Hybrid AI Providers, Built-in Direct API & Trusted LOCAL-O
       "AGENT_HUD_SECRETS_DIR",
       "AGENT_HUD_OPENCODE_CONFIG",
       "AGENT_HUD_OPENCODE_CLI",
+      "AGENT_HUD_OPENCODE_MODELS_OUTPUT",
       "HUD_LAN_GATEWAY_SECRET",
       "HUD_LAN_MODE",
     ];
@@ -565,5 +566,32 @@ describe("Phase H — Hybrid AI Providers, Built-in Direct API & Trusted LOCAL-O
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("discovers live providers and models connected inside OpenCode Desktop UI (opencode-cli models)", async () => {
+    process.env.AGENT_HUD_OPENCODE_MODELS_OUTPUT = [
+      "aiva/qwen3.8-flash-next",
+      "google/gemini-4-neon",
+      "google/gemini-4-carbon",
+      "google/gemini-3.8-flash",
+      "opencode/deepseek-v4.1-flash-free",
+    ].join("\n");
+
+    const mRes = await getModels(new NextRequest("http://localhost:3000/api/models?refresh=1"));
+    const mJson = await mRes.json();
+    expect(mRes.status).toBe(200);
+    expect(mJson.connected_providers).toContain("google");
+    expect(mJson.connected_providers).toContain("opencode");
+    expect(mJson.providers.google).toContain("google/gemini-4-neon");
+    expect(mJson.providers.google).toContain("google/gemini-4-carbon");
+    expect(mJson.providers.opencode).toContain("opencode/deepseek-v4.1-flash-free");
+    // Connected provider 'google' uses its real live catalog instead of fake hardcoded fallback IDs
+    expect(mJson.providers.google).not.toContain("google/gemini-2.5-pro");
+
+    const pRes = await getProviders(new NextRequest("http://localhost:3000/api/providers?refresh=1"));
+    const pJson = await pRes.json();
+    expect(pRes.status).toBe(200);
+    expect(pJson.opencode_live_providers.google).toContain("google/gemini-4-neon");
+    expect(pJson.opencode_live_providers.opencode).toContain("opencode/deepseek-v4.1-flash-free");
   });
 });

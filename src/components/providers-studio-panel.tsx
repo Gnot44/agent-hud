@@ -50,6 +50,9 @@ export function ProvidersStudioPanel({
   onProvidersChanged?: () => void;
 }) {
   const [providers, setProviders] = useState<PublicProviderRow[]>([]);
+  const [opencodeLiveProviders, setOpencodeLiveProviders] = useState<
+    Record<string, string[]>
+  >({});
   const [opencodeInstalled, setOpencodeInstalled] = useState<boolean>(true);
   const [loading, setLoading] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -78,25 +81,40 @@ export function ProvidersStudioPanel({
     null
   );
 
-  const loadProviders = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch("/api/providers", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        providers?: PublicProviderRow[];
-        opencode_installed?: boolean;
-      };
-      if (Array.isArray(data.providers)) setProviders(data.providers);
-      if (typeof data.opencode_installed === "boolean") {
-        setOpencodeInstalled(data.opencode_installed);
+  const loadProviders = useCallback(
+    async (forceRefresh = false) => {
+      setLoading(true);
+      try {
+        const url = forceRefresh ? "/api/providers?refresh=1" : "/api/providers";
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          providers?: PublicProviderRow[];
+          opencode_live_providers?: Record<string, string[]>;
+          opencode_installed?: boolean;
+        };
+        if (Array.isArray(data.providers)) setProviders(data.providers);
+        if (
+          data.opencode_live_providers &&
+          typeof data.opencode_live_providers === "object"
+        ) {
+          setOpencodeLiveProviders(data.opencode_live_providers);
+        }
+        if (typeof data.opencode_installed === "boolean") {
+          setOpencodeInstalled(data.opencode_installed);
+        }
+        if (forceRefresh) {
+          onProvidersChanged?.();
+          window.dispatchEvent(new CustomEvent("agent-hud:bots-updated"));
+        }
+      } catch {
+        // ignore transient offline error
+      } finally {
+        setLoading(false);
       }
-    } catch {
-      // ignore transient offline error
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [onProvidersChanged]
+  );
 
   useEffect(() => {
     void loadProviders();
@@ -362,14 +380,15 @@ export function ProvidersStudioPanel({
             <button
               type="button"
               className={BTN_CLS}
-              onClick={() => void loadProviders()}
+              onClick={() => void loadProviders(true)}
+              title="ดึงรายชื่อ Provider และโมเดลล่าสุดจาก OpenCode Desktop"
             >
               {loading ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
                 <RefreshCw className="h-3 w-3" />
               )}
-              Refresh
+              ซิงก์จาก OpenCode
             </button>
             <button
               type="button"
@@ -709,6 +728,53 @@ export function ProvidersStudioPanel({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Live Providers Connected inside OpenCode Desktop */}
+      {Object.keys(opencodeLiveProviders).length > 0 && (
+        <section className="rounded-lg border border-emerald-500/30 bg-slate-900/60 p-2.5">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+              🔗 Provider ที่เชื่อมต่ออยู่แล้วจาก OpenCode Desktop{" "}
+              <span className="rounded bg-emerald-950/60 px-1.5 font-mono text-[9px] text-emerald-200">
+                {Object.keys(opencodeLiveProviders).length}
+              </span>
+            </h3>
+            <span className="text-[9px] text-slate-400">
+              พร้อมเลือกใช้ใน Dropdown บนการ์ดบอททันที (บอทที่ติดป้าย 🔒 LOCAL-ONLY จะแสดงเฉพาะค่าย Local; บอท Marketing/ทั่วไปเลือกได้ครบทุกค่าย)
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {Object.entries(opencodeLiveProviders).map(([pid, modelRefs]) => (
+              <div
+                key={pid}
+                className="rounded-md border border-slate-800 bg-slate-950/70 px-2.5 py-2"
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-bold uppercase text-slate-100">
+                    {pid}
+                  </span>
+                  <span className="rounded border border-emerald-500/40 bg-emerald-950/50 px-1.5 py-0.2 font-mono text-[9px] font-bold text-emerald-300">
+                    🟢 Connected in OpenCode ({modelRefs.length} models)
+                  </span>
+                  <span className="rounded border border-cyan-500/40 bg-cyan-950/50 px-1.5 py-0.2 text-[9px] font-bold text-cyan-200">
+                    🛠️ Full Agent (OpenCode)
+                  </span>
+                </div>
+                <div className="mt-1.5 flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+                  {modelRefs.map((ref) => (
+                    <span
+                      key={ref}
+                      className="rounded bg-slate-800/80 px-1.5 py-0.2 font-mono text-[9px] text-slate-300"
+                    >
+                      {ref}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Configured Providers List */}

@@ -43,17 +43,18 @@ export async function GET(req: NextRequest) {
     saved[String(r.role_key)] = String(r.model);
   }
 
-  const { providers, connectedProviders } = readOpenCodeAndOrbitCatalog();
+  const forceRefresh = req.nextUrl.searchParams.get("refresh") === "1";
+  const { providers, connectedProviders, opencodeLiveProviders } =
+    readOpenCodeAndOrbitCatalog({ forceRefresh });
   const trust = getProviderTrustSummary();
   const opencodeInstalled = detectOpenCodeCliInstalled();
 
-  // Merge recommended cloud models (append missing, keep custom entries)
+  // Merge recommended cloud models ONLY for providers that do not already have
+  // a live discovered model list (prevents polluting connected providers with stale IDs).
   for (const [provider, ids] of Object.entries(RECOMMENDED_CLOUD_MODELS)) {
-    const list = providers[provider] ?? [];
-    for (const id of ids) {
-      if (!list.includes(id)) list.push(id);
-    }
-    providers[provider] = list;
+    const existing = providers[provider];
+    if (existing && existing.length > 0) continue;
+    providers[provider] = [...ids];
   }
   // Merge saved custom models from agent_role_configs
   for (const model of Object.values(saved)) {
@@ -87,6 +88,7 @@ export async function GET(req: NextRequest) {
     direct_api_providers: trust.directApiProviders,
     external_local_providers: trust.externalLocalProviders,
     opencode_installed: opencodeInstalled,
+    opencode_live_providers: opencodeLiveProviders,
     direct_api_capability_badge: DIRECT_API_CAPABILITY_BADGE,
   });
 }
