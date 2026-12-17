@@ -1,0 +1,735 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { getDb, upsertRoleConfig } from "./db";
+import {
+  listBots,
+  resolveBotsRoot,
+  safeBotDir,
+  updateBotMarkdownModel,
+} from "./bots";
+import {
+  BUILTIN_LOCAL_PROVIDERS,
+  DEFAULT_LOCAL_MODEL,
+  isExternalBaseUrl,
+  type ModelExecutionMode,
+  type ProviderProtocol,
+} from "./models-catalog";
+
+export const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
+
+export interface OrbitProviderEntry {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol;
+  execution_mode: ModelExecutionMode;
+  base_url: string;
+  models: string[];
+  trusted_local: boolean;
+  enabled: boolean;
+  is_external_url: boolean;
+  updated_at: string;
+}
+
+export interface OrbitProviderPublicView extends OrbitProviderEntry {
+  has_api_key: boolean;
+}
+
+interface OrbitProvidersFile {
+  version: 1;
+  providers: OrbitProviderEntry[];
+}
+
+export function resolveProvidersFilePath(): string {
+  return (
+    process.env.AGENT_HUD_PROVIDERS_FILE?.trim() ||
+    path.join(os.homedir(), ".gemini", "orbit-providers.json")
+  );
+}
+
+export function resolveSecretsDirPath(): string {
+  return (
+    process.env.AGENT_HUD_SECRETS_DIR?.trim() ||
+    path.join(os.homedir(), ".gemini", "orbit-secrets")
+  );
+}
+
+export function resolveSecretsFilePath(): string {
+  return (
+    process.env.AGENT_HUD_SECRETS_FILE?.trim() ||
+    path.join(resolveSecretsDirPath(), "orbit-secrets.json")
+  );
+}
+
+export function resolveOpenCodeConfigPath(): string {
+  return (
+    process.env.AGENT_HUD_OPENCODE_CONFIG?.trim() ||
+    path.join(os.homedir(), ".config", "opencode", "opencode.json")
+  );
+}
+
+function writeTextAtomic(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random()
+    .toString(36)
+    .slice(2, 8)}`;
+  fs.writeFileSync(tmp, content, "utf-8");
+  try {
+    fs.renameSync(tmp, filePath);
+  } catch {
+    fs.writeFileSync(filePath, content, "utf-8");
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+/**
+ * Validates a provider `base_url` against SSRF, dangerous schemes, embedded
+ * credentials, and cloud-metadata / link-local endpoints while still allowing
+ * both localhost/LAN and legitimate corporate HTTPS internet gateways.
+ */
+export function validateProviderBaseUrl(rawUrl: string): {
+  ok: boolean;
+  normalized: string;
+  isExternal: boolean;
+  reason?: string;
+} {
+  const trimmed = String(rawUrl ?? "").trim();
+  if (!trimmed || trimmed.length > 512 || /[\r\n\0]/.test(trimmed)) {
+    return { ok: false, normalized: "", isExternal: false, reason: "invalid_url" };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, normalized: "", isExternal: false, reason: "invalid_url" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return {
+      ok: false,
+      normalized: "",
+      isExternal: false,
+      reason: "unsupported_scheme",
+    };
+  }
+  if (parsed.username || parsed.password) {
+    return {
+      ok: false,
+      normalized: "",
+      isExternal: false,
+      reason: "credentials_in_url",
+    };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) {
+    return { ok: false, normalized: "", isExternal: false, reason: "invalid_host" };
+  }
+  // Block unspecified, cloud-metadata, and link-local addresses (SSRF protection)
+  if (
+    host === "0.0.0.0" ||
+    host === "::" ||
+    host === "0:0:0:0:0:0:0:0" ||
+    host === "metadata.google.internal" ||
+    host === "metadata.goog" ||
+    host === "100.100.100.200" ||
+    /^169\.254\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^fe[89ab][0-9a-f]:/i.test(host)
+  ) {
+    return {
+      ok: false,
+      normalized: "",
+      isExternal: false,
+      reason: "metadata_or_link_local_forbidden",
+    };
+  }
+
+  const normalized = trimmed.replace(/\/+$/, "");
+  return {
+    ok: true,
+    normalized,
+    isExternal: isExternalBaseUrl(normalized),
+  };
+}
+
+export function sanitizeModelIds(models: unknown): string[] {
+  if (!Array.isArray(models)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of models) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim();
+    if (!clean || !MODEL_ID_RE.test(clean)) continue;
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out.slice(0, 50);
+}
+
+export function readOrbitProviders(): OrbitProviderEntry[] {
+  const filePath = resolveProvidersFilePath();
+  try {
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const parsed = JSON.parse(raw) as Partial<OrbitProvidersFile>;
+    if (!Array.isArray(parsed.providers)) return [];
+    const out: OrbitProviderEntry[] = [];
+    for (const p of parsed.providers) {
+      if (!p || typeof p !== "object") continue;
+      const id = String(p.id ?? "").trim().toLowerCase();
+      if (!PROVIDER_ID_RE.test(id)) continue;
+      const baseCheck = validateProviderBaseUrl(String(p.base_url ?? ""));
+      if (!baseCheck.ok) continue;
+      out.push({
+        id,
+        name: String(p.name ?? id).trim().slice(0, 120) || id,
+        protocol:
+          p.protocol === "google_gemini" ? "google_gemini" : "openai_compatible",
+        execution_mode:
+          p.execution_mode === "direct_api" ? "direct_api" : "opencode",
+        base_url: baseCheck.normalized,
+        models: sanitizeModelIds(p.models),
+        trusted_local: p.trusted_local === true,
+        enabled: p.enabled !== false,
+        is_external_url: baseCheck.isExternal,
+        updated_at: String(p.updated_at ?? new Date().toISOString()),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function writeOrbitProviders(providers: OrbitProviderEntry[]): void {
+  const payload: OrbitProvidersFile = {
+    version: 1,
+    providers,
+  };
+  writeTextAtomic(resolveProvidersFilePath(), JSON.stringify(payload, null, 2));
+}
+
+function readSecretsMap(): Record<string, string> {
+  const filePath = resolveSecretsFilePath();
+  try {
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed ?? {})) {
+      if (PROVIDER_ID_RE.test(k) && typeof v === "string" && v.trim()) {
+        out[k] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function keyFileForProvider(providerId: string): string {
+  return path.join(resolveSecretsDirPath(), `${providerId}.key`);
+}
+
+export function saveProviderSecret(providerId: string, apiKey: string): void {
+  const trimmed = apiKey.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return;
+  const map = readSecretsMap();
+  map[providerId] = trimmed;
+  writeTextAtomic(resolveSecretsFilePath(), JSON.stringify(map, null, 2));
+  writeTextAtomic(keyFileForProvider(providerId), trimmed);
+}
+
+export function deleteProviderSecret(providerId: string): void {
+  const map = readSecretsMap();
+  if (providerId in map) {
+    delete map[providerId];
+    writeTextAtomic(resolveSecretsFilePath(), JSON.stringify(map, null, 2));
+  }
+  const kf = keyFileForProvider(providerId);
+  try {
+    if (fs.existsSync(kf)) fs.unlinkSync(kf);
+  } catch {
+    // ignore
+  }
+}
+
+export function hasProviderSecret(providerId: string): boolean {
+  const map = readSecretsMap();
+  if (typeof map[providerId] === "string" && map[providerId].length > 0) {
+    return true;
+  }
+  const kf = keyFileForProvider(providerId);
+  try {
+    return fs.existsSync(kf) && fs.statSync(kf).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Server-internal only — NEVER expose return value in any HTTP GET response. */
+export function readProviderSecretInternal(providerId: string): string | null {
+  const map = readSecretsMap();
+  if (typeof map[providerId] === "string" && map[providerId].length > 0) {
+    return map[providerId];
+  }
+  const kf = keyFileForProvider(providerId);
+  try {
+    if (fs.existsSync(kf)) {
+      const val = fs.readFileSync(kf, "utf-8").trim();
+      return val || null;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function listOrbitProvidersPublic(): OrbitProviderPublicView[] {
+  const entries = readOrbitProviders();
+  return entries.map((p) => ({
+    ...p,
+    has_api_key: hasProviderSecret(p.id),
+  }));
+}
+
+/**
+ * Computes effective trusted-local provider sets from built-in defaults +
+ * `~/.gemini/orbit-providers.json`.
+ */
+export function getProviderTrustSummary(): {
+  trustedLocalProviders: string[];
+  untrustedOverrides: string[];
+  directApiProviders: string[];
+  externalLocalProviders: string[];
+} {
+  const entries = readOrbitProviders().filter((p) => p.enabled !== false);
+  const trusted = new Set<string>(BUILTIN_LOCAL_PROVIDERS);
+  const untrustedOverrides: string[] = [];
+  const directApiProviders: string[] = [];
+  const externalLocalProviders: string[] = [];
+
+  for (const p of entries) {
+    if (p.execution_mode === "direct_api") {
+      directApiProviders.push(p.id);
+    }
+    if (p.trusted_local) {
+      trusted.add(p.id);
+      if (p.is_external_url) externalLocalProviders.push(p.id);
+    } else if ((BUILTIN_LOCAL_PROVIDERS as readonly string[]).includes(p.id)) {
+      trusted.delete(p.id);
+      untrustedOverrides.push(p.id);
+    }
+  }
+  return {
+    trustedLocalProviders: [...trusted].sort(),
+    untrustedOverrides,
+    directApiProviders,
+    externalLocalProviders,
+  };
+}
+
+/** Non-destructively syncs an `opencode`-mode provider into `opencode.json`. */
+export function syncProviderToOpenCode(entry: OrbitProviderEntry): void {
+  const ocPath = resolveOpenCodeConfigPath();
+  let cfg: Record<string, unknown> = {};
+  try {
+    if (fs.existsSync(ocPath)) {
+      cfg = JSON.parse(fs.readFileSync(ocPath, "utf-8")) as Record<string, unknown>;
+    }
+  } catch {
+    cfg = {};
+  }
+
+  const providerMap =
+    cfg.provider && typeof cfg.provider === "object" && !Array.isArray(cfg.provider)
+      ? { ...(cfg.provider as Record<string, unknown>) }
+      : {};
+
+  if (entry.execution_mode !== "opencode" || !entry.enabled) {
+    // If previously managed by Orbit, remove from opencode.json when switched to direct_api
+    const prev = providerMap[entry.id] as { options?: { apiKey?: string } } | undefined;
+    const prevKeyRef = String(prev?.options?.apiKey ?? "");
+    if (prevKeyRef.includes("orbit-secrets")) {
+      delete providerMap[entry.id];
+      cfg.provider = providerMap;
+      writeTextAtomic(ocPath, JSON.stringify(cfg, null, 2));
+    }
+    return;
+  }
+
+  const prevEntry =
+    providerMap[entry.id] && typeof providerMap[entry.id] === "object"
+      ? (providerMap[entry.id] as Record<string, unknown>)
+      : {};
+  const prevModels =
+    prevEntry.models && typeof prevEntry.models === "object"
+      ? (prevEntry.models as Record<string, unknown>)
+      : {};
+
+  const modelsObj: Record<string, unknown> = {};
+  for (const m of entry.models) {
+    const existingModel =
+      prevModels[m] && typeof prevModels[m] === "object"
+        ? (prevModels[m] as Record<string, unknown>)
+        : {};
+    modelsObj[m] = { name: m, ...existingModel };
+  }
+
+  const hasKey = hasProviderSecret(entry.id);
+  const keyFilePosix = keyFileForProvider(entry.id).replace(/\\/g, "/");
+  const prevOptions =
+    prevEntry.options && typeof prevEntry.options === "object"
+      ? { ...(prevEntry.options as Record<string, unknown>) }
+      : {};
+  prevOptions.baseURL = entry.base_url;
+  if (hasKey) {
+    prevOptions.apiKey = `{file:${keyFilePosix}}`;
+  }
+
+  const npmPkg =
+    entry.protocol === "google_gemini" || entry.id === "google"
+      ? "@ai-sdk/google"
+      : "@ai-sdk/openai-compatible";
+
+  providerMap[entry.id] = {
+    ...prevEntry,
+    name: entry.name,
+    npm: typeof prevEntry.npm === "string" ? prevEntry.npm : npmPkg,
+    options: prevOptions,
+    models: modelsObj,
+  };
+  cfg.provider = providerMap;
+
+  // Ensure enabled provider is removed from `disabled_providers`
+  if (Array.isArray(cfg.disabled_providers)) {
+    cfg.disabled_providers = (cfg.disabled_providers as unknown[]).filter(
+      (x) => String(x).toLowerCase() !== entry.id
+    );
+  }
+
+  if (!cfg.$schema) {
+    cfg.$schema = "https://opencode.ai/config.json";
+  }
+  writeTextAtomic(ocPath, JSON.stringify(cfg, null, 2));
+}
+
+export function removeProviderFromOpenCode(providerId: string): void {
+  const ocPath = resolveOpenCodeConfigPath();
+  if (!fs.existsSync(ocPath)) return;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(ocPath, "utf-8")) as Record<string, unknown>;
+    let changed = false;
+    if (cfg.provider && typeof cfg.provider === "object" && !Array.isArray(cfg.provider)) {
+      const pm = cfg.provider as Record<string, unknown>;
+      if (providerId in pm) {
+        delete pm[providerId];
+        changed = true;
+      }
+    }
+    if (cfg.providers && typeof cfg.providers === "object" && !Array.isArray(cfg.providers)) {
+      const pm2 = cfg.providers as Record<string, unknown>;
+      if (providerId in pm2) {
+        delete pm2[providerId];
+        changed = true;
+      }
+    }
+    if (changed) {
+      writeTextAtomic(ocPath, JSON.stringify(cfg, null, 2));
+    }
+  } catch {
+    // ignore malformed opencode.json
+  }
+}
+
+export function upsertOrbitProvider(input: {
+  id: string;
+  name?: string;
+  protocol?: ProviderProtocol;
+  execution_mode?: ModelExecutionMode;
+  base_url: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  models: string[];
+  trusted_local?: boolean;
+  enabled?: boolean;
+}): OrbitProviderPublicView {
+  const id = input.id.trim().toLowerCase();
+  if (!PROVIDER_ID_RE.test(id)) {
+    throw new Error("invalid_provider_id");
+  }
+  const urlCheck = validateProviderBaseUrl(input.base_url);
+  if (!urlCheck.ok) {
+    throw new Error(`invalid_base_url:${urlCheck.reason ?? "invalid"}`);
+  }
+  const models = sanitizeModelIds(input.models);
+  if (models.length === 0) {
+    throw new Error("models_required");
+  }
+
+  if (input.clear_api_key === true) {
+    deleteProviderSecret(id);
+  } else if (typeof input.api_key === "string" && input.api_key.trim().length > 0) {
+    saveProviderSecret(id, input.api_key);
+  }
+
+  const list = readOrbitProviders();
+  const entry: OrbitProviderEntry = {
+    id,
+    name: String(input.name ?? id).trim().slice(0, 120) || id,
+    protocol:
+      input.protocol === "google_gemini" ? "google_gemini" : "openai_compatible",
+    execution_mode:
+      input.execution_mode === "direct_api" ? "direct_api" : "opencode",
+    base_url: urlCheck.normalized,
+    models,
+    trusted_local: input.trusted_local === true,
+    enabled: input.enabled !== false,
+    is_external_url: urlCheck.isExternal,
+    updated_at: new Date().toISOString(),
+  };
+
+  const idx = list.findIndex((p) => p.id === id);
+  if (idx >= 0) list[idx] = entry;
+  else list.push(entry);
+
+  writeOrbitProviders(list);
+  syncProviderToOpenCode(entry);
+
+  return {
+    ...entry,
+    has_api_key: hasProviderSecret(id),
+  };
+}
+
+/**
+ * Deletes an Orbit-configured provider, removes its Write-Only key, cleans
+ * `opencode.json`, and cascade-resets any bot or role config using `<id>/*`
+ * back to `DEFAULT_LOCAL_MODEL` (`aiva/qwen3.8-flash-next`).
+ */
+export function deleteOrbitProvider(providerId: string): {
+  deleted: boolean;
+  reset_bots: string[];
+} {
+  const id = providerId.trim().toLowerCase();
+  if (!PROVIDER_ID_RE.test(id)) {
+    return { deleted: false, reset_bots: [] };
+  }
+  const list = readOrbitProviders();
+  const next = list.filter((p) => p.id !== id);
+  const deleted = next.length !== list.length;
+  if (deleted) {
+    writeOrbitProviders(next);
+  }
+  deleteProviderSecret(id);
+  removeProviderFromOpenCode(id);
+
+  const prefix = `${id}/`;
+  const resetBots = new Set<string>();
+
+  // 1) Cascade-reset bot.md files whose model starts with `<id>/`
+  try {
+    const { root } = resolveBotsRoot();
+    for (const bot of listBots(root)) {
+      if (typeof bot.model === "string" && bot.model.toLowerCase().startsWith(prefix)) {
+        const dir = safeBotDir(root, bot.slug);
+        if (dir) {
+          const mdPath = path.join(dir, "bot.md");
+          if (fs.existsSync(mdPath)) {
+            const raw = fs.readFileSync(mdPath, "utf-8");
+            fs.writeFileSync(
+              mdPath,
+              updateBotMarkdownModel(raw, DEFAULT_LOCAL_MODEL),
+              "utf-8"
+            );
+            upsertRoleConfig(`bot:${bot.slug}`, DEFAULT_LOCAL_MODEL);
+            resetBots.add(bot.slug);
+          }
+        }
+      }
+    }
+  } catch {
+    // best-effort cascade
+  }
+
+  // 2) Cascade-reset any remaining `agent_role_configs` rows pointing to `<id>/`
+  try {
+    const db = getDb();
+    const rows = db
+      .prepare(`SELECT role_key, model FROM agent_role_configs`)
+      .all() as Array<{ role_key: string; model: string }>;
+    for (const r of rows) {
+      if (String(r.model).toLowerCase().startsWith(prefix)) {
+        upsertRoleConfig(r.role_key, DEFAULT_LOCAL_MODEL);
+        if (r.role_key.startsWith("bot:")) {
+          resetBots.add(r.role_key.slice(4));
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return { deleted, reset_bots: [...resetBots].sort() };
+}
+
+/**
+ * Reads both OpenCode V1 (`provider`) and V2 (`providers`) config blocks while
+ * honoring `disabled_providers`, plus Orbit-configured providers & auth keys.
+ * NEVER reads or returns secret values.
+ */
+export function readOpenCodeAndOrbitCatalog(): {
+  providers: Record<string, string[]>;
+  connectedProviders: string[];
+} {
+  const providers: Record<string, string[]> = {};
+  const connected = new Set<string>();
+  const disabled = new Set<string>();
+
+  const ocPath = resolveOpenCodeConfigPath();
+  try {
+    if (fs.existsSync(ocPath)) {
+      const cfg = JSON.parse(fs.readFileSync(ocPath, "utf-8")) as {
+        disabled_providers?: unknown;
+        provider?: Record<string, { models?: Record<string, unknown> } | undefined>;
+        providers?: Record<string, { models?: Record<string, unknown> } | undefined>;
+      };
+      if (Array.isArray(cfg.disabled_providers)) {
+        for (const d of cfg.disabled_providers) {
+          disabled.add(String(d).trim().toLowerCase());
+        }
+      }
+      for (const block of [cfg.provider, cfg.providers]) {
+        if (!block || typeof block !== "object") continue;
+        for (const [rawId, def] of Object.entries(block)) {
+          const pid = rawId.trim();
+          const pidLower = pid.toLowerCase();
+          if (disabled.has(pidLower)) continue;
+          connected.add(pid);
+          const modelIds = Object.keys(def?.models ?? {});
+          if (modelIds.length > 0) {
+            const list = providers[pid] ?? [];
+            for (const m of modelIds) {
+              const ref = `${pid}/${m}`;
+              if (!list.includes(ref)) list.push(ref);
+            }
+            providers[pid] = list;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore missing or malformed opencode.json
+  }
+
+  // OpenCode auth.json keys (keys only — never values)
+  for (const authPath of [
+    path.join(os.homedir(), ".local", "share", "opencode", "auth.json"),
+    path.join(os.homedir(), ".config", "opencode", "auth.json"),
+  ]) {
+    try {
+      if (fs.existsSync(authPath)) {
+        const auth = JSON.parse(fs.readFileSync(authPath, "utf-8")) as Record<
+          string,
+          unknown
+        >;
+        for (const k of Object.keys(auth ?? {})) {
+          if (!disabled.has(k.toLowerCase())) connected.add(k);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Merge Orbit providers registry
+  for (const entry of readOrbitProviders()) {
+    if (!entry.enabled) continue;
+    const list = providers[entry.id] ?? [];
+    for (const m of entry.models) {
+      const ref = `${entry.id}/${m}`;
+      if (!list.includes(ref)) list.push(ref);
+    }
+    providers[entry.id] = list;
+    const keyOptional =
+      entry.trusted_local && !entry.is_external_url && entry.protocol === "openai_compatible";
+    if (hasProviderSecret(entry.id) || keyOptional) {
+      connected.add(entry.id);
+    }
+  }
+
+  // Always advertise the default local model
+  const [defaultProv, ...rest] = DEFAULT_LOCAL_MODEL.split("/");
+  const defaultRef = `${defaultProv}/${rest.join("/")}`;
+  const defList = providers[defaultProv] ?? [];
+  if (!defList.includes(defaultRef)) {
+    providers[defaultProv] = [defaultRef, ...defList];
+  }
+
+  return {
+    providers,
+    connectedProviders: [...connected].sort(),
+  };
+}
+
+/** Detects whether `opencode-cli.exe` (or `opencode-cli`) is available on this machine. */
+export function detectOpenCodeCliInstalled(): boolean {
+  const testOverride = process.env.AGENT_HUD_OPENCODE_CLI?.trim();
+  if (testOverride === "0" || testOverride === "false") return false;
+  if (testOverride === "1" || testOverride === "true") return true;
+  if (testOverride && fs.existsSync(testOverride)) return true;
+
+  const envCli = process.env.OPENCODE_CLI?.trim();
+  if (envCli && fs.existsSync(envCli)) return true;
+
+  const localAppData = process.env.LOCALAPPDATA || "";
+  if (localAppData) {
+    const candidate = path.join(
+      localAppData,
+      "Programs",
+      "ai.opencode.desktop",
+      "resources",
+      "opencode-cli.exe"
+    );
+    if (fs.existsSync(candidate)) return true;
+  }
+
+  const appData = process.env.APPDATA || "";
+  if (appData) {
+    const cliRoot = path.join(appData, "ai.opencode.desktop", "cli");
+    if (fs.existsSync(cliRoot)) {
+      try {
+        const stack = [cliRoot];
+        while (stack.length > 0) {
+          const cur = stack.pop()!;
+          for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+            if (ent.isFile() && /^opencode-cli(\.exe)?$/i.test(ent.name)) {
+              return true;
+            }
+            if (ent.isDirectory()) stack.push(path.join(cur, ent.name));
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const pathEnv = process.env.PATH || "";
+  const exts = process.platform === "win32" ? [".exe", ".cmd", ""] : [""];
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      try {
+        if (fs.existsSync(path.join(dir, `opencode-cli${ext}`))) return true;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return false;
+}

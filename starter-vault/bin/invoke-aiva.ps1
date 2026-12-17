@@ -456,11 +456,34 @@ if (-not [string]::IsNullOrWhiteSpace($Bot)) {
         $WorkingDirectory = $botDef.working_dir
     }
     if ($botLocalOnly) {
-        # local_only bots: local models only (aiva/* or local/*); reject cloud overrides
+        # local_only bots: built-in local models OR user-configured trusted_local providers in orbit-providers.json
         $BotModelLocked = $true
         if (-not $explicitModel -and $botModel) { $Model = $botModel }
-        if ($Model -notmatch '^(aiva|local|vllm|ollama)/') {
-            Write-Host "[LOCAL-ONLY GUARD] Bot '$Bot' is local_only - cloud model '$Model' rejected (use an aiva/*, vllm/*, ollama/*, or local/* model)." -ForegroundColor Red
+        $trustedProviders = @('aiva', 'local', 'vllm', 'ollama')
+        $orbitProvFile = if ($env:AGENT_HUD_PROVIDERS_FILE) { $env:AGENT_HUD_PROVIDERS_FILE } else { Join-Path $HOME '.gemini\orbit-providers.json' }
+        if (Test-Path -LiteralPath $orbitProvFile) {
+            try {
+                $orbitProvJson = Get-Content -LiteralPath $orbitProvFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($orbitProvJson -and $orbitProvJson.providers) {
+                    foreach ($op in $orbitProvJson.providers) {
+                        $opId = ([string]$op.id).Trim().ToLower()
+                        if (-not $opId) { continue }
+                        $opEnabled = ($null -eq $op.enabled) -or ([bool]$op.enabled)
+                        if ($opEnabled -and ([bool]$op.trusted_local)) {
+                            if ($trustedProviders -notcontains $opId) { $trustedProviders += $opId }
+                        } elseif ($opEnabled -and (-not ([bool]$op.trusted_local))) {
+                            $trustedProviders = @($trustedProviders | Where-Object { $_ -ne $opId })
+                        }
+                    }
+                }
+            } catch {
+                # Keep built-in local providers list when orbit-providers.json is unreadable
+            }
+        }
+        $modelSlash = $Model.IndexOf('/')
+        $modelProv = if ($modelSlash -gt 0) { $Model.Substring(0, $modelSlash).Trim().ToLower() } else { '' }
+        if ((-not $modelProv) -or ($trustedProviders -notcontains $modelProv)) {
+            Write-Host "[LOCAL-ONLY GUARD] Bot '$Bot' is local_only - untrusted model '$Model' rejected (use aiva/*, vllm/*, ollama/*, local/*, or mark the provider Trusted LOCAL-ONLY in Orbit Studio)." -ForegroundColor Red
             exit 2
         }
     } elseif (-not $explicitModel -and $botModel) {

@@ -1,65 +1,72 @@
 # Orbit Studio (`agent-hud`)
 
 A local, low-RAM **multi-team AI workspace & live operations studio** (`📡 Monitor` + `🏢 Team & Bots`).
-It passively watches AI agent activity (transcripts, task logs, process state),
+It passively watches AI agent activity (transcripts, task logs, OpenCode sessions),
 enforces a pre-execution **guardrail gate & confidential `[CLOUD-LEAK AIRLOCK]`**,
-offers a safe 1-click **Workspace Picker Dropdown** and provider connection status (`🟢 / ⚠️`),
-and visualizes every department in a procedural 3D pastel office campus — no external 3D assets, no cloud dependency.
+provides a built-in **`🔌 AI Models & API` Studio** (supporting both **Full-Agent OpenCode** and **zero-OpenCode `💬 Direct API` text/summary bots** with user-controlled **`🔒 Trusted LOCAL-ONLY`** gates),
+and visualizes every department in a procedural 3D pastel office campus — zero external 3D assets, zero cloud lock-in.
 
-Built with **Next.js 15 (App Router) + React 19 + vanilla Three.js + Node
+Built with **Next.js 15 (App Router) + React 19 + vanilla Three.js + Node 24
 built-in `node:sqlite` (WAL)**.
 
 ## Features
 
-- **3D isometric workshop** — 5 permanent agent avatars + status cards,
-  walk choreography, procedural `RoomEnvironment` lighting (30 FPS, auto
-  throttles to 15 FPS on low-RAM hosts, pauses when hidden or in Eco mode).
-- **Passive collectors** — a Python transcript watcher and a read-only
-  OpenCode Desktop poller feed a local SQLite database (zero intrusive hooks).
-- **Guardrail gate** — commands are scanned against `rules/global-rules.json`
-  before execution; IDE-allow prompts surface as banners, chimes, and desktop
-  notifications.
-- **Privacy engine** — whitelist-only metadata capture for private projects
-  (no prompts, titles, or raw payloads persisted).
-- **1-click AI knowledge vault** — `npm run vault:init` scaffolds a portable
-  rules/skills/bots vault and wires it into your AI clients.
-- **Custom bots, capped memory & atomic 1-click undo** — 2-way `bot.md` sync,
-  `<= 2 KB` per-bot/project memory (strict Zero-Memory for QA/Critic), SHA-256
-  conflict-checked undo (`<= 512 KB`), and `@bot` Team Feed quick dispatch.
+- **3D Pastel Modern Office Campus & Chibi Bots** — 4 core pastel team pods
+  (`Command`, `Engineering`, `Office`, `Marketing`) + automatic **South-Annex 3D pod
+  expansion** for unlimited custom departments (`accounting`, `sales`, `hr`,
+  `procurement`, `legal`, `support`, etc.), `☀️ Pastel Office / 🌙 Dark HUD` theme
+  toggle, `~0.60×` expressive LED Chibi avatars (up to 24 roster bots + 5 core
+  roles), Dual-PM concurrency (`Antigravity` + `AIVA Chief`), and procedural
+  `RoomEnvironment` lighting (`30 FPS`, auto-throttles to `15 FPS` on high RAM,
+  pauses when hidden or in `Eco 3D`).
+- **Streamlined Dual-Mode Workspace (`📡 Monitor` ⇄ `🏢 Team & Bots`)**:
+  - **`📡 Monitor`:** Decluttered 3D stage + **Active Workers Bar** (shows only
+    currently working bots with humanized activity descriptions, collapsing to
+    `🟢 All Standby` when idle), auto-collapsing **Guardrail Gate**, 50:50
+    **Work Orders / 1-Click Undo** & **Team Feed / Live Console**, and a safe
+    1-click **Workspace Picker Dropdown** (`🔒` private workspaces auto-locked
+    against cloud bots).
+  - **`🏢 Team & Bots` (5-Tab Studio):** `🤖 จัดการบอท` (`+ New Bot`, `✏️ Edit Bot`
+    full CRUD, per-bot exclusive skills `<bot>/skills/<skill>/SKILL.md`),
+    `🔌 AI Models & API`, `🏛️ ออกแบบแผนกใหม่` (6 enterprise blueprints +
+    `Command & Strategy` consultation), `🧠 ความจำ & โมเดลหลัก` (`<= 2 KB` capped
+    memory vs `🧼 Strict Zero-Memory`), and `⏰ ตั้งเวลาอัตโนมัติ` (`Paused-by-Default`
+    routines).
+- **Hybrid `🔌 AI Models & API` Studio (With or Without OpenCode)**:
+  - **Write-Only Secrets Outside Git & SQLite:** API keys live only in
+    `~/.gemini/orbit-secrets/` (`GET` returns `has_api_key: boolean` only; blocked
+    `403` over LAN).
+  - **`🛠️ Full Agent (OpenCode)` Mode:** Non-destructively syncs providers &
+    models into `~/.config/opencode/opencode.json` using `{file:...}` secret
+    references (supports V1 `provider` + V2 `providers` and honors
+    `disabled_providers`) so bots can edit files, run tests, and drive MCP tools.
+  - **`💬 Direct API (Built-in — Zero OpenCode Required)` Mode:** Teammates who
+    clone `agent-hud` without installing OpenCode can paste an OpenRouter,
+    Google Gemini (`x-goog-api-key` header), OpenAI, Ollama, or company gateway
+    key and dispatch `@bot` immediately. Explicitly badged everywhere as
+    **`💬 ตอบข้อความ/สรุปงานเท่านั้น (Direct API — ไม่แก้ไฟล์/ไม่รันคำสั่ง)`**, with
+    `AbortController` Force-Kill and RAM-only ephemeral viewing for confidential
+    bots.
+  - **User-Controlled `🔒 Trusted LOCAL-ONLY`:** Freely mark any local or
+    company-approved gateway provider as trusted for `local_only: true` bots
+    (enforced across all 5 TS + PowerShell layers). External/internet URLs are
+    never hard-blocked, surfacing an explicit amber warning & confirmation gate
+    instead.
+- **Universal Cross-Team Handoff (`↪ ส่งต่อ`)** — 1-click structured 5-point
+  handoff brief across any department (`Engineering ↪ Marketing ↪ Office`
+  Draft-Only) with 3D parcel flight animation, strictly blocking confidential
+  `office-ops` content (`Metadata-Only`) and avoiding noisy bot-to-bot group
+  chat loops.
+- **Passive Collectors, Guardrail Gate & `[CLOUD-LEAK AIRLOCK]`** — Python
+  transcript watcher + read-only OpenCode Desktop poller (`?mode=ro`), Base64
+  command guardrail (`rules/global-rules.json`), SHA-256 conflict-checked
+  **1-Click Undo** (`<= 512 KB`), and **`[CLOUD-LEAK AIRLOCK]` (`exit 5`)** in
+  `invoke-aiva.ps1` preventing Cloud AI IDEs from reading confidential
+  `local_only` / `private_projects` stdout.
 - **Opt-in Mobile QR Companion (`/mobile`) & Voice TTS** — `npm run hud:lan`
   starts an allowlisted LAN gateway (keeping Next.js pinned to `127.0.0.1`) with
   pure-TS ISO 18004 QR pairing (`HttpOnly` session + IP rate limit), a Zero-3D
-  iPhone companion page, and Zero-RAM Thai `Web Speech API` status announcements.
-- **Paused-by-Default Routines Scheduler (`agent_routines`)** — schedule daily,
-  weekday, weekly, or `>= 5m` interval bot runs (always starting `Paused` until
-  explicitly enabled), with atomic single-fire locking and Desktop + `/mobile`
-  pause/resume & `Run Now` controls.
-- **Multi-Team Pastel Modern Office Campus, Chibi Bots & Dynamic Custom Departments** —
-  4 core pastel pods (`Command`, `Engineering`, `Office`, `Marketing`) + `☀️ Pastel Office / 🌙 Dark HUD`
-  theme toggle, `~0.60×` expressive LED Chibi bots, structured 5-point cross-team
-  handoff (`↪ ส่งต่อ` + 3D parcel arc), **automatic South-Annex 3D pod expansion**
-  for unlimited user-created departments (e.g. `accounting`, `sales`, `hr`,
-  `procurement`, `legal`, `support`), and a **Department Architect** panel with 6
-  enterprise role/skill blueprints & 1-click `Command & Strategy` consultation.
-- **Multi-Provider Per-Bot Model Switcher & `[LOCAL-ONLY GUARD]`** — switch roles
-  and individual bots between local on-prem models (`aiva/*`, `vllm/*`) and cloud
-  providers (`Google Gemini`, `OpenRouter`), while strictly locking confidential
-  `local_only: true` bots to on-prem models only.
-- **Streamlined Dual-Mode HUD (Phase F)** — `📡 Monitor` (3D stage + work-order
-  timeline + dispatch terminal) and `🏢 Team & Bots` (compact 3D + 4-tab Bot Studio:
-  Roster / Department Architect / Memory & Core Models / Routines), with a
-  human-readable **Active Workers Bar** (idle bots hidden, raw stdout never
-  surfaced, `🔒 Metadata-Only` redaction on private projects), full `✏️ Edit Bot`
-  CRUD (persona, skills, team, hat, color, memory policy), per-bot **exclusive
-  skills** auto-discovered from `<bot>/skills/<skill>/SKILL.md`, and **universal
-  multi-department handoff** clauses (Marketing / Office / Engineering / QA /
-  Other — always Draft-Only).
-- **[CLOUD-LEAK AIRLOCK]** — `invoke-aiva.ps1` refuses to run `local_only` bots or
-  `private_projects` contexts when a Cloud AI IDE (Antigravity / Claude / Codex /
-  Cursor / language servers) is an ancestor process: up to 6 `Win32_Process` hops
-  are inspected and the script `exit 5`s before `opencode-cli.exe` ever spawns,
-  while local OpenCode Desktop (AIVA Chief) and HUD `LocalHud` dispatches remain
-  fully air-gapped.
+  iPhone companion page (`5.88 kB`), and Zero-RAM Thai `Web Speech API` TTS.
 
 ## Architecture
 
@@ -70,28 +77,35 @@ flowchart LR
         POLL["collector/opencode_poller.py\nOpenCode Desktop poller (?mode=ro)"]
     end
 
-    subgraph Storage["Local Storage"]
+    subgraph Storage["Local Storage (Outside Git)"]
         DB[("SQLite WAL\ndata/agent_hud.db")]
+        PROV["~/.gemini/orbit-providers.json\n+ orbit-secrets/ (Write-Only)"]
     end
 
-    subgraph Next["Next.js 15 App (localhost)"]
-        API["API routes\n/tasks /guardrail /aiva/health /vault /stream"]
-        GUARD["Guardrail gate\nrules/global-rules.json"]
-        HUD["3D Workshop HUD\nReact 19 + Three.js + Web Audio"]
+    subgraph Engines["Execution Engines (@bot Dispatch)"]
+        OC["🛠️ OpenCode CLI\n(Full Agent: files / shell / MCP)"]
+        DIRECT["💬 Built-in Direct API Runner\n(Text / Summary Only • Zero OpenCode)"]
+    end
+
+    subgraph Next["Orbit Studio — Next.js 15 (127.0.0.1)"]
+        API["19 API routes\n/providers /bots /models /dispatch /workspaces /snapshots /routines"]
+        HUD["📡 Monitor + 🏢 5-Tab Team & Bots Studio\nReact 19 + Three.js + /mobile Zero-3D"]
     end
 
     subgraph Vault["AI Knowledge Vault (optional)"]
         STARTER["starter-vault/ template"]
-        VPATH["~/.gemini/bin/.vault-path"]
+        VPATH["~/.gemini/bin/.vault-path\n(fallback ~/.gemini/bots/)"]
     end
 
     PY --> DB
     POLL --> DB
-    DB --> API
-    GUARD --> PY
+    DB <--> API
+    PROV <--> API
+    API --> DIRECT
+    API -->|"invoke-aiva.ps1 -TaskPromptStdin"| OC
     API --> HUD
     STARTER -->|"npm run vault:init"| VPATH
-    VPATH --> API
+    VPATH <--> API
 ```
 
 ## Quickstart
@@ -100,73 +114,87 @@ flowchart LR
 # 1. Install dependencies
 npm install
 
-# 2. (Optional) initialize the AI knowledge vault
+# 2. (Optional) initialize the portable AI knowledge vault
 npm run vault:init            # or: node scripts/init-vault.mjs --target <path>
 
-# 3. Launch the HUD
-npm run hud                   # localhost-only launch (127.0.0.1)
+# 3. Launch Orbit Studio
+npm run hud                   # localhost-only production launch (127.0.0.1)
 npm run hud:lan               # opt-in Wi-Fi/LAN mobile companion (/mobile + QR pairing)
 # or for development:
 npm run dev                   # next dev -p 3000
 ```
 
-Then open `http://localhost:3000`.
+Open `http://localhost:3000` (if port `3000` is reserved by Windows WinNAT/Hyper-V, `scripts/run-hud.mjs` automatically binds `3200` or `19300` and prints the active URL).
+
+### Using `@bot` With or Without OpenCode
+
+1. **Without OpenCode (`💬 Direct API` — fastest for teammates):**
+   Open **`🏢 Team & Bots → 🔌 AI Models & API`**, pick a preset (`OpenRouter`, `Google Gemini`, `OpenAI`, `Ollama`, or `Company Gateway`), paste your API key, choose **`💬 Direct API`**, and assign the model to any bot. Bots in this mode are explicitly badged as *Text / Summary Only* (no file edits or terminal execution).
+2. **With OpenCode (`🛠️ Full Agent` — coding, CLI & MCP tools):**
+   Install OpenCode Desktop/CLI and save your provider in **`🛠️ Full Agent (OpenCode)`** mode inside **`🔌 AI Models & API`** — Orbit Studio updates `~/.config/opencode/opencode.json` non-destructively via `{file:...}` secret references.
 
 ### Environment
 
-Copy `.env.example` to `.env` and adjust:
+Copy `.env.example` to `.env` and adjust as needed (all variables are optional):
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AIVA_BASE_URL` | `http://127.0.0.1:8000/v1` | AIVA LLM endpoint (env var → `~/.config/opencode/opencode.json` → fallback) |
-| `AGENT_HUD_DB` | `data/agent_hud.db` | SQLite database path |
-| `AI_KNOWLEDGE_VAULT` | — | Vault location for `vault:init` / `/api/vault/init` |
-| `PORT` | `3000` | Web app port |
+| `AIVA_BASE_URL` | `http://127.0.0.1:8000/v1` | Default local LLM endpoint (`env` → `~/.config/opencode/opencode.json` → fallback) |
+| `AGENT_HUD_DB` | `data/agent_hud.db` | SQLite WAL database path |
+| `AI_KNOWLEDGE_VAULT` | — | Vault root override (otherwise reads `~/.gemini/bin/.vault-path`, falling back to `~/.gemini/bots/`) |
+| `PORT` / `HUD_PORT` | `3000` | Web server port (`run-hud.mjs` auto-falls back to `3200` / `19300` if busy) |
 
-## API
+## API Reference
 
 | Method | Route | Purpose |
 |---|---|---|
-| `GET` | `/api/vault/status` | `{ configured, vaultPath, exists }` |
-| `POST` | `/api/vault/init` | Initialize vault (local-only, CSRF-guarded; supports `dry` / `pointerPath` overrides) |
-| `POST` | `/api/aiva/health` | `check` / `fallback_antigravity` / `reset_fallback` |
-| `POST` | `/api/guardrail/check` | Pre-execution command scan |
-| `GET` | `/api/stream` | SSE event stream for the HUD |
+| `GET` | `/api/stream` | Live SSE snapshot stream (`tasks`, `telemetry`, `heartbeats`, `ram`) |
+| `GET` / `POST` / `DELETE` | `/api/providers` | Desktop-only AI Providers & Write-Only API Key Studio (`opencode` + `direct_api` + `trusted_local` + connection test) |
+| `GET` / `POST` / `DELETE` | `/api/bots` | 2-way `bot.md` roster CRUD, presets, department blueprints & safe markdown importer |
+| `GET` / `POST` | `/api/models` | Multi-provider model catalog (`V1`+`V2` OpenCode + Orbit providers) & 2-way per-bot/role model switcher |
+| `GET` / `POST` | `/api/memory` | `<= 2 KB` capped bot/project memory editor (enforces `400` on `zero_memory` auditor bots) |
+| `POST` | `/api/dispatch` | Human-gated `@bot` dispatch (routes to `invoke-aiva.ps1` or built-in `direct-api-runner.ts`) |
+| `GET` | `/api/dispatch/ephemeral` | Desktop-only RAM-ephemeral viewer for confidential `direct_api` replies (`403` on LAN; zero SQLite persistence) |
+| `GET` | `/api/workspaces` | Desktop-only safe Workspace Picker discovery (`isSafeWorkingDirectory` containment; `403` on LAN) |
+| `GET` / `POST` | `/api/snapshots` | Turn file-diff snapshots (`<= 512 KB` backup cap; `Metadata-Only` redaction on private projects) |
+| `POST` | `/api/snapshots/[id]/undo` | Atomic SHA-256 conflict-checked 1-Click Undo with in-memory partial-failure rollback |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/routines` | `Paused-by-Default` scheduled bot routines (`>= 5m` floor, atomic single-fire) |
+| `POST` | `/api/guardrail/check` | Pre-execution command risk scan & interactive approval gate |
+| `POST` | `/api/tasks/[id]/action` | `approve`, `edit` (Desktop-only + re-scanned), `reject`, or `kill` (process tree + Direct API `AbortController`) |
+| `GET` / `POST` | `/api/pair` & `/api/pair/claim` | Opt-in `--lan` one-time QR / 6-digit pairing & `HttpOnly` mobile session management |
+| `GET` / `POST` | `/api/scores` | Orchestrator `0–100` role/bot quality score ledger |
+| `POST` | `/api/aiva/health` | Local LLM server reachability check & Solo fallback toggle |
+| `GET` / `POST` | `/api/vault/status` & `/api/vault/init` | Non-destructive 1-click starter vault initialization |
 
 ## Project layout
 
 ```
-├── collector/            # Python passive collectors + privacy/guardrail libs
-├── db/schema.sql         # SQLite schema (WAL)
-├── rules/                # global-rules.json + privacy-config.json
-├── scripts/              # run-hud.mjs, init-vault.mjs
-├── src/app/api/           # Next.js API routes
-├── src/components/        # HUD panels, banners, terminal
-├── src/lib/               # db, privacy, request-guard, workshop scene helpers
-└── starter-vault/         # portable AI knowledge vault template
+├── collector/            # Python passive transcript collector + OpenCode read-only poller + privacy/guardrail
+├── db/schema.sql         # SQLite WAL schema
+├── rules/                # global-rules.json (Base64 patterns) + privacy-config.json
+├── scripts/              # run-hud.mjs (loopback + opt-in --lan gateway), init-vault.mjs
+├── src/app/              # Next.js 15 App Router (Desktop /, Mobile /mobile, 19 /api/* routes)
+├── src/components/       # 3D stage, Team & Bots 5-tab studio, providers studio, waterfall, split terminal
+├── src/lib/              # db, providers-registry, direct-api-runner, dispatch-runner, workspaces, 3D scene
+└── starter-vault/        # Portable AI knowledge vault template (rules, bots, pure-ASCII invoke/sync scripts)
 ```
 
 ## Development
 
 ```bash
-npm run check      # typecheck + Python unit tests + Vitest (fast pre-build gate)
-npm run build      # production build
-npm run test:py    # Python collector tests only
-npm test           # Vitest only
+npm run check      # typecheck + Python unit tests (95) + Vitest (185 across 18 suites)
+npm run build      # production Next.js build
+npm run test:py    # Python collector & privacy unit tests
+npm test           # Vitest integration & security tests
 ```
 
 ## Security notes
 
-- All state-mutating POST routes are local-only and CSRF-guarded
-  (`verifyLocalMutationRequest`).
-- The **Cloud-Leak Airlock** in `starter-vault/bin/invoke-aiva.ps1` blocks private
-  contexts (`local_only` bots + `rules/privacy-config.json` project/keyword
-  matches) when invoked under a Cloud AI IDE ancestor process, so confidential
-  stdout can never flow into a cloud model context.
-- The OpenCode Desktop poller opens its database strictly read-only and never
-  terminates Desktop daemons.
-- The vault template ships a pre-commit secret scanner (`.githooks/`); enable
-  it with `git config core.hooksPath .githooks`.
+- All state-mutating routes enforce loopback/Origin CSRF checks (`verifyLocalMutationRequest`), and sensitive configuration routes (`/api/providers`, `/api/models`, `/api/workspaces`, `/api/dispatch/ephemeral`, `edit` task action) are strictly **Desktop-only (`403` over `--lan`)**.
+- **Write-Only API Keys:** Provider secrets are stored outside the repository and outside SQLite (`~/.gemini/orbit-secrets/`), never echoed by any `GET` endpoint, and never written in plaintext into `opencode.json`.
+- **`[CLOUD-LEAK AIRLOCK]` (`exit 5`) & `[LOCAL-ONLY GUARD]` (`exit 2`):** Confidential `local_only` bots and `private_projects` are blocked from Cloud AI IDE ancestor processes and restricted to built-in local prefixes or providers explicitly marked `🔒 Trusted LOCAL-ONLY` by the operator.
+- The OpenCode Desktop poller opens `opencode.db` strictly read-only (`?mode=ro`) and never terminates Desktop daemons.
+- `starter-vault/` ships a pre-commit secret scanner (`.githooks/`); enable it with `git config core.hooksPath .githooks`.
 
 ## License
 

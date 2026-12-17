@@ -21,6 +21,7 @@ import {
 import { deleteRoleConfig, upsertRoleConfig } from "@/lib/db";
 import { DEPARTMENT_BLUEPRINTS } from "@/lib/department-blueprints";
 import { isLocalModelId } from "@/lib/models-catalog";
+import { getProviderTrustSummary } from "@/lib/providers-registry";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -125,7 +126,16 @@ export async function POST(req: NextRequest) {
     const importedModel = typeof front.model === "string" ? front.model.trim() : "";
     const importedLocalOnly =
       typeof front.local_only === "string" && /^(true|yes|1)$/i.test(front.local_only);
-    if (importedLocalOnly && importedModel && !isLocalModelId(importedModel)) {
+    const importTrust = getProviderTrustSummary();
+    if (
+      importedLocalOnly &&
+      importedModel &&
+      !isLocalModelId(
+        importedModel,
+        importTrust.trustedLocalProviders,
+        importTrust.untrustedOverrides
+      )
+    ) {
       return NextResponse.json(
         { error: "local_only_requires_local_model" },
         { status: 400 }
@@ -173,7 +183,12 @@ export async function POST(req: NextRequest) {
   // [LOCAL-ONLY GUARD] confidential local_only bots may only use local on-prem models
   const model = typeof body.model === "string" ? body.model.trim() : "";
   const localOnly = body.local_only !== false;
-  if (localOnly && model && !isLocalModelId(model)) {
+  const trust = getProviderTrustSummary();
+  if (
+    localOnly &&
+    model &&
+    !isLocalModelId(model, trust.trustedLocalProviders, trust.untrustedOverrides)
+  ) {
     return NextResponse.json(
       { error: "local_only_requires_local_model" },
       { status: 400 }

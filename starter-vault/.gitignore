@@ -9,8 +9,12 @@ bin/.vault-path
 *.pem
 *.p12
 *.pfx
+orbit-secrets*
+.aiva-prompt*
 
-# OS / editor junk
+# Python / OS / editor junk
+__pycache__/
+*.pyc
 Thumbs.db
 desktop.ini
 .DS_Store

@@ -229,7 +229,20 @@ export function resolveBotsRoot(): BotsRootInfo {
   const vaultHome = resolveVaultHome();
   const override = process.env.AGENT_HUD_BOTS_ROOT?.trim();
   if (override) {
-    return { root: override, vaultHome, mode: vaultHome ? "vault" : "standalone" };
+    const explicitVaultEnv = Boolean(process.env.AI_KNOWLEDGE_VAULT?.trim());
+    const insideVault =
+      Boolean(vaultHome) &&
+      path
+        .resolve(override)
+        .toLowerCase()
+        .startsWith(path.resolve(vaultHome!).toLowerCase() + path.sep);
+    const effectiveVault =
+      explicitVaultEnv || insideVault ? vaultHome : null;
+    return {
+      root: override,
+      vaultHome: effectiveVault,
+      mode: effectiveVault ? "vault" : "standalone",
+    };
   }
   if (vaultHome) {
     return { root: path.join(vaultHome, ROSTER_DIR), vaultHome, mode: "vault" };

@@ -13,6 +13,11 @@ import type { AgentName, AgentTelemetry } from "@/lib/types";
 import { buildCrossTeamHandoffBrief } from "@/lib/handoff-brief";
 import { fetchBotsCached } from "@/lib/bots-client-cache";
 import {
+  DEFAULT_LOCAL_MODEL,
+  DIRECT_API_CAPABILITY_BADGE,
+  extractProviderFromModel,
+} from "@/lib/models-catalog";
+import {
   chiefProcessTagForActivity,
   formatLocalTime,
   processTagClass,
@@ -156,6 +161,11 @@ export function SplitTerminal({
   const [workingDir, setWorkingDir] = useState("");
   const [workspaces, setWorkspaces] = useState<WorkspaceEntry[]>([]);
   const [botLocalOnly, setBotLocalOnly] = useState<Record<string, boolean>>({});
+  const [botModels, setBotModels] = useState<Record<string, string>>({});
+  const [roleModels, setRoleModels] = useState<Record<string, string>>({});
+  const [directApiProviders, setDirectApiProviders] = useState<string[]>([]);
+  const [opencodeInstalled, setOpencodeInstalled] = useState<boolean>(true);
+  const [ephemeralShown, setEphemeralShown] = useState<Record<string, string>>({});
   const [customPathMode, setCustomPathMode] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -205,14 +215,24 @@ export function SplitTerminal({
         if (cancelled) return;
         const list = Array.isArray(data.bots) ? data.bots : [];
         const map: Record<string, boolean> = {};
+        const modelMap: Record<string, string> = {};
         for (const b of list) {
           if (typeof b !== "object" || b === null) continue;
-          const obj = b as { slug?: string; localOnly?: boolean; local_only?: boolean };
+          const obj = b as {
+            slug?: string;
+            localOnly?: boolean;
+            local_only?: boolean;
+            model?: string;
+          };
           if (typeof obj.slug !== "string" || !obj.slug) continue;
           const lo = obj.localOnly ?? obj.local_only;
           if (typeof lo === "boolean") map[obj.slug] = lo;
+          if (typeof obj.model === "string" && obj.model) {
+            modelMap[obj.slug] = obj.model;
+          }
         }
         setBotLocalOnly(map);
+        setBotModels(modelMap);
       })
       .catch(() => {});
     return () => {
@@ -281,11 +301,43 @@ export function SplitTerminal({
 
   useEffect(() => loadBots(), [loadBots]);
 
+  const loadModelCapabilities = useCallback(() => {
+    fetch("/api/models", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: unknown) => {
+        if (!data || typeof data !== "object") return;
+        const d = data as {
+          saved?: Record<string, string>;
+          direct_api_providers?: unknown;
+          opencode_installed?: boolean;
+        };
+        if (d.saved && typeof d.saved === "object") setRoleModels(d.saved);
+        if (Array.isArray(d.direct_api_providers)) {
+          setDirectApiProviders(
+            d.direct_api_providers.filter(
+              (p): p is string => typeof p === "string" && p.length > 0
+            )
+          );
+        }
+        if (typeof d.opencode_installed === "boolean") {
+          setOpencodeInstalled(d.opencode_installed);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
-    const onUpdate = () => loadBots();
+    loadModelCapabilities();
+  }, [loadModelCapabilities]);
+
+  useEffect(() => {
+    const onUpdate = () => {
+      loadBots();
+      loadModelCapabilities();
+    };
     window.addEventListener("agent-hud:bots-updated", onUpdate);
     return () => window.removeEventListener("agent-hud:bots-updated", onUpdate);
-  }, [loadBots]);
+  }, [loadBots, loadModelCapabilities]);
 
   const applyPrefill = useCallback(
     (target?: string, prompt?: string) => {
@@ -339,7 +391,14 @@ export function SplitTerminal({
         }),
       });
       if (!res.ok) throw new Error(String(res.status));
-      setDispatchStatus(`Dispatched to @${target} (isolated session)`);
+      const resJson = (await res.json().catch(() => ({}))) as {
+        execution_mode?: string;
+      };
+      setDispatchStatus(
+        resJson.execution_mode === "direct_api"
+          ? `Dispatched to @${target} (💬 Direct API — ตอบข้อความ/สรุปงาน)`
+          : `Dispatched to @${target} (isolated session)`
+      );
       setDispatchInput("");
     } catch {
       setDispatchStatus(`Dispatch to @${target} failed`);
@@ -576,6 +635,54 @@ export function SplitTerminal({
                   {item.speech_summary || (
                     <span className="text-slate-500">({item.event_type})</span>
                   )}
+                  {isPrivateTel &&
+                    raw.ephemeral_available === true &&
+                    item.task_id && (
+                      <div className="mt-1">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const tid = String(item.task_id);
+                            if (ephemeralShown[tid]) {
+                              setEphemeralShown((prev) => {
+                                const next = { ...prev };
+                                delete next[tid];
+                                return next;
+                              });
+                              return;
+                            }
+                            try {
+                              const r = await fetch(
+                                `/api/dispatch/ephemeral?task_id=${encodeURIComponent(tid)}`,
+                                { cache: "no-store" }
+                              );
+                              if (!r.ok) return;
+                              const j = (await r.json()) as {
+                                reply?: { text?: string };
+                              };
+                              if (j.reply?.text) {
+                                setEphemeralShown((prev) => ({
+                                  ...prev,
+                                  [tid]: String(j.reply?.text ?? ""),
+                                }));
+                              }
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className="rounded border border-violet-500/50 bg-violet-950/60 px-2 py-0.5 text-[9px] font-bold text-violet-200 hover:bg-violet-900/60"
+                        >
+                          {ephemeralShown[String(item.task_id)]
+                            ? "🙈 ซ่อนคำตอบชั่วคราว"
+                            : "👁️ ดูคำตอบชั่วคราว (RAM Only — ไม่ลง SQLite)"}
+                        </button>
+                        {ephemeralShown[String(item.task_id)] && (
+                          <pre className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap rounded border border-violet-500/30 bg-slate-950/90 p-2 font-sans text-[10px] text-slate-100">
+                            {ephemeralShown[String(item.task_id)]}
+                          </pre>
+                        )}
+                      </div>
+                    )}
                 </div>
               </div>
             );
@@ -704,6 +811,28 @@ export function SplitTerminal({
             </button>
           ))}
         </div>
+        {(() => {
+          const roleKey =
+            dispatchTarget === "builder" || dispatchTarget === "aiva"
+              ? "aiva"
+              : dispatchTarget === "qa" || dispatchTarget === "aiva_qa"
+                ? "aiva_qa"
+                : dispatchTarget === "critic" || dispatchTarget === "aiva_critic"
+                  ? "aiva_critic"
+                  : `bot:${dispatchTarget}`;
+          const activeModel =
+            roleModels[roleKey] ?? botModels[dispatchTarget] ?? DEFAULT_LOCAL_MODEL;
+          const { provider } = extractProviderFromModel(activeModel);
+          const isDirectTarget =
+            !opencodeInstalled ||
+            directApiProviders.some((p) => p.toLowerCase() === provider);
+          if (!isDirectTarget) return null;
+          return (
+            <div className="mb-1.5 rounded border border-amber-500/40 bg-amber-950/40 px-2 py-0.5 text-[9px] font-semibold text-amber-200">
+              @{dispatchTarget} ({activeModel}) • {DIRECT_API_CAPABILITY_BADGE}
+            </div>
+          );
+        })()}
         <div className="flex items-center gap-1.5">
           <input
             ref={inputRef}

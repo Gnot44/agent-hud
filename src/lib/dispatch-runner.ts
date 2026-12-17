@@ -5,10 +5,22 @@ import os from "node:os";
 import path from "node:path";
 import { getDb } from "./db";
 import { isPrivateTarget, redactTaskPayloadForDb } from "./privacy";
-import { resolveBotsRoot, scanForInjection } from "./bots";
+import { parseBotMarkdown, resolveBotsRoot, scanForInjection } from "./bots";
 import { scanCommandText } from "./guardrail";
 import { isSafeWorkingDirectory } from "./workspaces";
-import { DEFAULT_LOCAL_MODEL, isLocalModelId } from "./models-catalog";
+import {
+  DEFAULT_LOCAL_MODEL,
+  DIRECT_API_CAPABILITY_BADGE,
+  isLocalModelId,
+} from "./models-catalog";
+import {
+  detectOpenCodeCliInstalled,
+  getProviderTrustSummary,
+} from "./providers-registry";
+import {
+  resolveDirectApiProvider,
+  startDirectApiDispatch,
+} from "./direct-api-runner";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,48}$/;
 const MENTION_RE = /^@([a-z0-9][a-z0-9_-]{0,48})(?:\s+|$)/;
@@ -149,7 +161,11 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   let executor: string;
   let roleArg: string | null = null;
   let botId: string | null = null;
+  let botName = "";
   let botLocalOnly = false;
+  let botMemoryPolicy = "persistent";
+  let botSkills: string[] = [];
+  let botPersona = "";
   let botWorkingDir: string | undefined;
   let botModel: string | undefined;
 
@@ -177,6 +193,20 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       };
     }
     const fm = parseBotFrontMatter(md);
+    const parsedBot = parseBotMarkdown(md);
+    botName =
+      typeof parsedBot.front.name === "string" && parsedBot.front.name
+        ? parsedBot.front.name
+        : target;
+    botMemoryPolicy =
+      typeof parsedBot.front.memory_policy === "string" &&
+      parsedBot.front.memory_policy
+        ? parsedBot.front.memory_policy
+        : "persistent";
+    botSkills = Array.isArray(parsedBot.front.skills)
+      ? parsedBot.front.skills
+      : [];
+    botPersona = parsedBot.body || "";
     botLocalOnly = fm.localOnly === true;
     botWorkingDir = fm.workingDir || undefined;
     botModel = fm.model || undefined;
@@ -216,22 +246,48 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
     }
   }
 
-  // Task 2.3 (X-2): a non-local-only (cloud) bot may never target a private
-  // workspace — its cloud model would leak confidential context. Check both
-  // agent_role_configs['bot:<slug>'] and bot.md frontmatter model.
+  // Task 2.3 (X-2) + Phase H dynamic Trusted LOCAL-ONLY guard:
   const db = getDb();
+  const trust = getProviderTrustSummary();
   const configuredBotModel = botId
     ? ((
         db
           .prepare(`SELECT model FROM agent_role_configs WHERE role_key = ?`)
           .get(`bot:${botId}`) as { model?: string } | undefined
       )?.model ?? botModel)
-    : botModel;
+    : ((
+        db
+          .prepare(`SELECT model FROM agent_role_configs WHERE role_key = ?`)
+          .get(executor) as { model?: string } | undefined
+      )?.model ?? botModel);
+  const effectiveModel = (configuredBotModel || DEFAULT_LOCAL_MODEL).trim();
+
+  if (
+    botLocalOnly &&
+    !isLocalModelId(
+      effectiveModel,
+      trust.trustedLocalProviders,
+      trust.untrustedOverrides
+    )
+  ) {
+    return {
+      status: 400,
+      payload: {
+        error: "local_only_requires_local_model",
+        model: effectiveModel,
+      },
+    };
+  }
+
   if (
     botId &&
     botLocalOnly === false &&
     isPrivateTarget(workDir, cleanPrompt).isPrivate &&
-    !isLocalModelId(configuredBotModel || DEFAULT_LOCAL_MODEL)
+    !isLocalModelId(
+      effectiveModel,
+      trust.trustedLocalProviders,
+      trust.untrustedOverrides
+    )
   ) {
     return {
       status: 400,
@@ -307,6 +363,10 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
     return { status: 500, payload: { error: "Failed to persist task" } };
   }
 
+  const opencodeInstalled = detectOpenCodeCliInstalled();
+  const directProvider = resolveDirectApiProvider(effectiveModel, opencodeInstalled);
+  const executionMode = directProvider ? "direct_api" : "opencode";
+
   if (dryRun) {
     return {
       status: 200,
@@ -316,7 +376,51 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
         executor,
         bot_id: botId,
         is_private: isPriv,
+        execution_mode: executionMode,
+        ...(directProvider
+          ? { capability_note: DIRECT_API_CAPABILITY_BADGE }
+          : {}),
         dry_run: true,
+      },
+    };
+  }
+
+  // Phase H: Built-in Direct API Runner (Text / Summary Only — zero OpenCode dependency)
+  if (directProvider) {
+    const started = startDirectApiDispatch({
+      taskId,
+      executor,
+      botId,
+      botName,
+      botLocalOnly,
+      botMemoryPolicy,
+      botSkills,
+      botPersona,
+      model: effectiveModel,
+      provider: directProvider,
+      prompt: cleanPrompt,
+      workDir,
+      isPrivate: isPriv,
+    });
+    if (!started.ok) {
+      db.prepare(
+        `UPDATE agent_tasks SET status = 'failed', finished_at = ? WHERE id = ?`
+      ).run(new Date().toISOString(), taskId);
+      return {
+        status: 429,
+        payload: { error: started.error ?? "direct_api_unavailable" },
+      };
+    }
+    return {
+      status: 202,
+      payload: {
+        ok: true,
+        task_id: taskId,
+        executor,
+        bot_id: botId,
+        is_private: isPriv,
+        execution_mode: "direct_api",
+        capability_note: DIRECT_API_CAPABILITY_BADGE,
       },
     };
   }

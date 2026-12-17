@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb, upsertRoleConfig } from "@/lib/db";
@@ -13,84 +12,23 @@ import {
   updateBotMarkdownModel,
 } from "@/lib/bots";
 import {
+  DEFAULT_LOCAL_MODEL,
+  DIRECT_API_CAPABILITY_BADGE,
   RECOMMENDED_CLOUD_MODELS,
   classifyModelOption,
   isLocalModelId,
 } from "@/lib/models-catalog";
+import {
+  detectOpenCodeCliInstalled,
+  getProviderTrustSummary,
+  readOpenCodeAndOrbitCatalog,
+} from "@/lib/providers-registry";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const DEFAULT_MODEL = "aiva/qwen3.8-flash-next";
 const MAX_LEN = 120;
-// role_key doubles as "bot:<bot_id>" so allow ':' inside the key
 const ROLE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,119}$/;
-
-interface OpenCodeConfig {
-  provider?: Record<string, { models?: Record<string, unknown> } | undefined>;
-}
-
-/**
- * Connected provider ids for the model switcher — reads ONLY Object.keys of
- * opencode.json `provider` and the auth.json files. NEVER reads or returns any
- * secret values.
- */
-function connectedProviderKeys(): string[] {
-  const keys = new Set<string>();
-  try {
-    const cfg = JSON.parse(
-      fs.readFileSync(
-        path.join(os.homedir(), ".config", "opencode", "opencode.json"),
-        "utf-8"
-      )
-    ) as OpenCodeConfig;
-    for (const k of Object.keys(cfg.provider ?? {})) keys.add(k);
-  } catch {
-    // Config missing or malformed: skip
-  }
-  for (const authPath of [
-    path.join(os.homedir(), ".local", "share", "opencode", "auth.json"),
-    path.join(os.homedir(), ".config", "opencode", "auth.json"),
-  ]) {
-    try {
-      const auth = JSON.parse(fs.readFileSync(authPath, "utf-8")) as Record<string, unknown>;
-      for (const k of Object.keys(auth ?? {})) keys.add(k);
-    } catch {
-      // Auth file missing or malformed: skip
-    }
-  }
-  return [...keys].sort();
-}
-
-function discoverProviders(): Record<string, string[]> {
-  const providers: Record<string, string[]> = {};
-  const cfgPath = path.join(
-    os.homedir(),
-    ".config",
-    "opencode",
-    "opencode.json"
-  );
-  try {
-    const raw = fs.readFileSync(cfgPath, "utf-8");
-    const cfg = JSON.parse(raw) as OpenCodeConfig;
-    for (const [providerId, providerDef] of Object.entries(cfg.provider ?? {})) {
-      const modelIds = Object.keys(providerDef?.models ?? {});
-      if (modelIds.length > 0) {
-        providers[providerId] = modelIds.map((m) => `${providerId}/${m}`);
-      }
-    }
-  } catch {
-    // Config missing or malformed: fall back to defaults only
-  }
-  // Always advertise the default model even if the config file is absent
-  const [defaultProvider, ...rest] = DEFAULT_MODEL.split("/");
-  const defaultRef = `${defaultProvider}/${rest.join("/")}`;
-  const list = providers[defaultProvider] ?? [];
-  if (!list.includes(defaultRef)) {
-    providers[defaultProvider] = [defaultRef, ...list];
-  }
-  return providers;
-}
 
 export async function GET(req: NextRequest) {
   const lanBlocked = rejectIfLanRequest(req);
@@ -105,7 +43,10 @@ export async function GET(req: NextRequest) {
     saved[String(r.role_key)] = String(r.model);
   }
 
-  const providers = discoverProviders();
+  const { providers, connectedProviders } = readOpenCodeAndOrbitCatalog();
+  const trust = getProviderTrustSummary();
+  const opencodeInstalled = detectOpenCodeCliInstalled();
+
   // Merge recommended cloud models (append missing, keep custom entries)
   for (const [provider, ids] of Object.entries(RECOMMENDED_CLOUD_MODELS)) {
     const list = providers[provider] ?? [];
@@ -126,14 +67,27 @@ export async function GET(req: NextRequest) {
 
   const catalog = Object.values(providers)
     .flat()
-    .map((id) => classifyModelOption(id));
+    .map((id) =>
+      classifyModelOption(id, {
+        trustedLocalProviders: trust.trustedLocalProviders,
+        untrustedOverrides: trust.untrustedOverrides,
+        directApiProviders: trust.directApiProviders,
+        externalLocalProviders: trust.externalLocalProviders,
+      })
+    );
 
   return NextResponse.json({
     providers,
-    default_model: DEFAULT_MODEL,
+    default_model: DEFAULT_LOCAL_MODEL,
     saved,
     catalog,
-    connected_providers: connectedProviderKeys(),
+    connected_providers: connectedProviders,
+    trusted_local_providers: trust.trustedLocalProviders,
+    untrusted_local_overrides: trust.untrustedOverrides,
+    direct_api_providers: trust.directApiProviders,
+    external_local_providers: trust.externalLocalProviders,
+    opencode_installed: opencodeInstalled,
+    direct_api_capability_badge: DIRECT_API_CAPABILITY_BADGE,
   });
 }
 
@@ -164,18 +118,23 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // [LOCAL-ONLY GUARD] confidential local_only bots may only use local on-prem models
+  const trust = getProviderTrustSummary();
+
+  // [LOCAL-ONLY GUARD] confidential local_only bots may only use trusted local models
   if (roleKey.startsWith("bot:")) {
     const botSlug = roleKey.slice("bot:".length).trim();
     if (botSlug) {
       const { root } = resolveBotsRoot();
       const bot = listBots(root).find((b) => b.slug === botSlug);
-      if (bot?.localOnly === true && !isLocalModelId(model)) {
+      if (
+        bot?.localOnly === true &&
+        !isLocalModelId(model, trust.trustedLocalProviders, trust.untrustedOverrides)
+      ) {
         return NextResponse.json(
           {
             error: "local_only_requires_local_model",
             message:
-              "Confidential local_only bots can only use local on-prem models (aiva/*, vllm/*, ollama/*, local/*).",
+              "Confidential local_only bots can only use trusted local models (aiva/*, vllm/*, ollama/*, local/*, or a provider marked Trusted LOCAL-ONLY).",
           },
           { status: 400 }
         );
@@ -183,26 +142,29 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  const reasons = scanForInjection(model);
+  if (reasons.length > 0) {
+    return NextResponse.json(
+      { error: "unsafe_model_value", reasons },
+      { status: 400 }
+    );
+  }
+
   upsertRoleConfig(roleKey, model);
 
-  // Phase F 2-way sync: mirror `bot:<slug>` model back into <slug>/bot.md so the
-  // Obsidian roster file and SQLite never drift. Non-existent test slugs continue
-  // working in SQLite without touching disk.
-  const botKeyMatch = roleKey.match(/^bot:([a-z0-9][a-z0-9_-]{0,48})$/);
-  if (botKeyMatch) {
-    const botSlug = botKeyMatch[1];
-    try {
+  // Phase F: 2-Way Model Sync — persist back into <slug>/bot.md so CLI & Obsidian stay aligned
+  if (roleKey.startsWith("bot:")) {
+    const botSlug = roleKey.slice("bot:".length).trim();
+    if (botSlug) {
       const { root } = resolveBotsRoot();
-      const botDir = safeBotDir(root, botSlug);
-      const botFile = botDir ? path.join(botDir, "bot.md") : null;
-      if (botFile && fs.existsSync(botFile)) {
-        const updated = updateBotMarkdownModel(fs.readFileSync(botFile, "utf-8"), model);
-        if (scanForInjection(updated).length === 0) {
-          fs.writeFileSync(botFile, updated, "utf-8");
+      const dir = safeBotDir(root, botSlug);
+      if (dir) {
+        const mdPath = path.join(dir, "bot.md");
+        if (fs.existsSync(mdPath)) {
+          const raw = fs.readFileSync(mdPath, "utf-8");
+          fs.writeFileSync(mdPath, updateBotMarkdownModel(raw, model), "utf-8");
         }
       }
-    } catch {
-      // Best-effort: agent_role_configs remains the source of truth on failure
     }
   }
 

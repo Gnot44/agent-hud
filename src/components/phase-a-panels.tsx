@@ -26,7 +26,13 @@ import {
   normalizeTeamId,
   type RecommendedBotSpec,
 } from "@/lib/department-blueprints";
-import { DEFAULT_LOCAL_MODEL, isLocalModelId } from "@/lib/models-catalog";
+import {
+  DEFAULT_LOCAL_MODEL,
+  DIRECT_API_CAPABILITY_BADGE,
+  extractProviderFromModel,
+  isLocalModelId,
+} from "@/lib/models-catalog";
+import { ProvidersStudioPanel } from "@/components/providers-studio-panel";
 import { RoutinesPanel } from "@/components/routines-panel";
 import {
   resolveRosterTeamMeta,
@@ -475,11 +481,12 @@ const ROLE_SWITCHERS: Array<{ key: string; label: string }> = [
 
 const MEMORY_CAP_BYTES = 2048; // <= 2 KB
 
-/** Phase F: Team & Bots Studio sub-tabs (full-width studio view). */
-type StudioTab = "bots" | "architect" | "memory" | "routines";
+/** Phase F + Phase H: Team & Bots Studio sub-tabs (full-width studio view). */
+type StudioTab = "bots" | "providers" | "architect" | "memory" | "routines";
 
 const STUDIO_TABS: Array<{ key: StudioTab; label: string }> = [
   { key: "bots", label: "🤖 จัดการบอท" },
+  { key: "providers", label: "🔌 AI Models & API" },
   { key: "architect", label: "🏛️ ออกแบบแผนกใหม่" },
   { key: "memory", label: "🧠 ความจำ & โมเดลหลัก" },
   { key: "routines", label: "⏰ ตั้งเวลาอัตโนมัติ" },
@@ -510,6 +517,10 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
   const [availableSkills, setAvailableSkills] = useState<unknown[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [connectedProviders, setConnectedProviders] = useState<string[]>([]);
+  const [trustedLocalProviders, setTrustedLocalProviders] = useState<string[]>([]);
+  const [untrustedLocalOverrides, setUntrustedLocalOverrides] = useState<string[]>([]);
+  const [directApiProviders, setDirectApiProviders] = useState<string[]>([]);
+  const [opencodeInstalled, setOpencodeInstalled] = useState<boolean>(true);
   const [scores, setScores] = useState<ScoreRow[]>([]);
   const [vaultConfigured, setVaultConfigured] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -630,6 +641,30 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
             (p): p is string => typeof p === "string" && p.length > 0
           )
         );
+      }
+      if (Array.isArray(modelsData.trusted_local_providers)) {
+        setTrustedLocalProviders(
+          modelsData.trusted_local_providers.filter(
+            (p): p is string => typeof p === "string" && p.length > 0
+          )
+        );
+      }
+      if (Array.isArray(modelsData.untrusted_local_overrides)) {
+        setUntrustedLocalOverrides(
+          modelsData.untrusted_local_overrides.filter(
+            (p): p is string => typeof p === "string" && p.length > 0
+          )
+        );
+      }
+      if (Array.isArray(modelsData.direct_api_providers)) {
+        setDirectApiProviders(
+          modelsData.direct_api_providers.filter(
+            (p): p is string => typeof p === "string" && p.length > 0
+          )
+        );
+      }
+      if (typeof modelsData.opencode_installed === "boolean") {
+        setOpencodeInstalled(modelsData.opencode_installed);
       }
       const savedRoles = (modelsData.saved ?? modelsData.roles) as
         | Record<string, string>
@@ -1132,6 +1167,25 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
   const effectiveModel =
     form.model === "__custom__" ? form.customModel.trim() : form.model;
 
+  const isTrustedLocalModel = useCallback(
+    (modelId: string): boolean =>
+      isLocalModelId(modelId, trustedLocalProviders, untrustedLocalOverrides),
+    [trustedLocalProviders, untrustedLocalOverrides]
+  );
+  const directApiSet = useMemo(
+    () => new Set(directApiProviders.map((p) => p.toLowerCase())),
+    [directApiProviders]
+  );
+  const isDirectApiModel = useCallback(
+    (modelId: string): boolean => {
+      if (!modelId) return false;
+      const { provider } = extractProviderFromModel(modelId);
+      if (directApiSet.has(provider)) return true;
+      if (!opencodeInstalled) return true;
+      return false;
+    },
+    [directApiSet, opencodeInstalled]
+  );
   const connectedSet = useMemo(
     () => new Set(connectedProviders.map((p) => p.toLowerCase())),
     [connectedProviders]
@@ -1139,42 +1193,47 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
   const isModelProviderConnected = useCallback(
     (modelId: string): boolean => {
       if (!modelId) return true;
-      if (connectedSet.size === 0) return isLocalModelId(modelId);
-      const slash = modelId.indexOf("/");
-      const provider = (slash > 0 ? modelId.slice(0, slash) : modelId).toLowerCase();
+      if (connectedSet.size === 0) return isTrustedLocalModel(modelId);
+      const { provider } = extractProviderFromModel(modelId);
       return connectedSet.has(provider) || provider === "local";
     },
-    [connectedSet]
+    [connectedSet, isTrustedLocalModel]
   );
   const formatModelOptionLabel = useCallback(
     (modelId: string): string => {
       const ok = isModelProviderConnected(modelId);
-      return ok ? `🟢 ${modelId}` : `⚠️ ${modelId} (ยังไม่เชื่อม API Key)`;
+      const modeSuffix = isDirectApiModel(modelId)
+        ? " • 💬 Direct API (ตอบข้อความ/สรุปงาน)"
+        : "";
+      return ok
+        ? `🟢 ${modelId}${modeSuffix}`
+        : `⚠️ ${modelId}${modeSuffix} (ยังไม่เชื่อม API Key)`;
     },
-    [isModelProviderConnected]
+    [isModelProviderConnected, isDirectApiModel]
   );
   const duplicateNewSlug =
     editingSlug === null &&
     form.slug.trim().length > 0 &&
     bots.some((b) => b.slug === form.slug.trim());
 
-  // Phase E: local-first model ordering — on-prem models (aiva/*, vllm/*,
-  // ollama/*, local/*) always surface on top of the switcher.
+  // Phase E + H: local-first model ordering honoring dynamic Trusted LOCAL-ONLY providers
   const sortedModels = useMemo(() => {
     const local: string[] = [];
     const cloud: string[] = [];
     for (const m of models) {
-      if (isLocalModelId(m)) local.push(m);
+      if (isTrustedLocalModel(m)) local.push(m);
       else cloud.push(m);
     }
     return [...local, ...cloud];
-  }, [models]);
+  }, [models, isTrustedLocalModel]);
 
-  // Phase E: New Bot model options — local-only bots only offer on-prem models
-  // (mirrors the Per-Bot Switcher guard on POST /api/models).
+  // Phase E + H: New Bot model options — local-only bots only offer trusted local models
   const modelOptions = useMemo(
-    () => (form.local_only ? sortedModels.filter(isLocalModelId) : sortedModels),
-    [form.local_only, sortedModels]
+    () =>
+      form.local_only
+        ? sortedModels.filter((m) => isTrustedLocalModel(m))
+        : sortedModels,
+    [form.local_only, sortedModels, isTrustedLocalModel]
   );
 
   // Phase E: selected Department Architect blueprint (undefined for custom/"")
@@ -1275,9 +1334,21 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
               ? (bot.skills as unknown[]).map(skillLabel).filter((s) => s.length > 0)
               : [];
             const roleKey = `bot:${bot.slug}`;
-            const inlineOptions = botLocalOnly
-              ? sortedModels.filter(isLocalModelId)
+            const currentBotModel =
+              roleModels[roleKey] ??
+              (typeof bot.model === "string" && bot.model
+                ? bot.model
+                : DEFAULT_LOCAL_MODEL);
+            const baseInlineOptions = botLocalOnly
+              ? sortedModels.filter((m) => isTrustedLocalModel(m))
               : sortedModels;
+            const misconfiguredLocalOnly =
+              botLocalOnly && !isTrustedLocalModel(currentBotModel);
+            const inlineOptions =
+              currentBotModel && !baseInlineOptions.includes(currentBotModel)
+                ? [currentBotModel, ...baseInlineOptions]
+                : baseInlineOptions;
+            const usesDirectApi = isDirectApiModel(currentBotModel);
             return (
               <div
                 key={bot.slug}
@@ -1321,6 +1392,22 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
                       >
                         {isZeroMemory ? "🧼 ZERO-MEMORY" : "🧠 MEMORY ≤2KB"}
                       </span>
+                      {usesDirectApi && (
+                        <span
+                          className="inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-950/50 px-1 py-0.2 text-[9px] font-bold text-amber-200"
+                          title={DIRECT_API_CAPABILITY_BADGE}
+                        >
+                          💬 ตอบข้อความ/สรุปงานเท่านั้น (Direct API)
+                        </span>
+                      )}
+                      {misconfiguredLocalOnly && (
+                        <span
+                          className="inline-flex items-center gap-0.5 rounded border border-rose-500/60 bg-rose-950/60 px-1 py-0.2 text-[9px] font-bold text-rose-300"
+                          title="โมเดลปัจจุบันไม่ได้เปิดสวิตช์ Trusted LOCAL-ONLY — กรุณาเลือกโมเดลใหม่หรือเปิดสวิตช์ในแท็บ AI Models & API"
+                        >
+                          ⚠️ โมเดลไม่อยู่ในกลุ่ม LOCAL-ONLY
+                        </span>
+                      )}
                     </div>
                     {typeof bot.description === "string" && bot.description && (
                       <p className="mt-0.5 truncate text-[9px] text-slate-500">
@@ -1489,7 +1576,12 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
             </div>
             {effectiveModel && !isModelProviderConnected(effectiveModel) && (
               <div className="rounded border border-amber-500/40 bg-amber-950/40 px-2 py-1 text-[10px] text-amber-200">
-                ⚠️ Provider ของโมเดล <code>{effectiveModel}</code> ยังไม่ได้ผูก API Key ใน OpenCode — บอทจะรันไม่ผ่านจนกว่าจะตั้งค่าคีย์ หรือสลับไปใช้โมเดล 🟢
+                ⚠️ Provider ของโมเดล <code>{effectiveModel}</code> ยังไม่ได้ผูก API Key — สามารถตั้งค่าคีย์ได้ในแท็บ <strong>🔌 AI Models &amp; API</strong> หรือสลับไปใช้โมเดล 🟢
+              </div>
+            )}
+            {effectiveModel && isDirectApiModel(effectiveModel) && (
+              <div className="rounded border border-amber-500/40 bg-amber-950/40 px-2 py-1 text-[10px] font-semibold text-amber-200">
+                {DIRECT_API_CAPABILITY_BADGE}
               </div>
             )}
             {duplicateNewSlug && (
@@ -1615,7 +1707,7 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
                       return {
                         ...f,
                         local_only: true,
-                        ...(current && !isLocalModelId(current)
+                        ...(current && !isTrustedLocalModel(current)
                           ? { model: DEFAULT_LOCAL_MODEL, customModel: "" }
                           : {}),
                       };
@@ -2115,6 +2207,11 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
         </div>
       </section>
         </>
+      )}
+
+      {/* Phase H: AI Models & API Providers Studio */}
+      {showSection("providers") && (
+        <ProvidersStudioPanel onProvidersChanged={() => void loadAll()} />
       )}
 
       {/* Phase F: Routines — Paused-by-Default scheduler */}
