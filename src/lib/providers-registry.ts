@@ -50,6 +50,8 @@ export interface OrbitProviderPublicView extends OrbitProviderEntry {
 interface OrbitProvidersFile {
   version: 1;
   providers: OrbitProviderEntry[];
+  trust_overrides?: Record<string, boolean>;
+  model_trust_overrides?: Record<string, boolean>;
 }
 
 export function resolveProvidersFilePath(): string {
@@ -217,12 +219,143 @@ export function readOrbitProviders(): OrbitProviderEntry[] {
   }
 }
 
-function writeOrbitProviders(providers: OrbitProviderEntry[]): void {
+export function readProviderTrustOverrides(): Record<string, boolean> {
+  const filePath = resolveProvidersFilePath();
+  try {
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const parsed = JSON.parse(raw) as Partial<OrbitProvidersFile>;
+    const out: Record<string, boolean> = {};
+    if (parsed.trust_overrides && typeof parsed.trust_overrides === "object") {
+      for (const [k, v] of Object.entries(parsed.trust_overrides)) {
+        const id = k.trim().toLowerCase();
+        if (PROVIDER_ID_RE.test(id) && typeof v === "boolean") {
+          out[id] = v;
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function readModelTrustOverrides(): Record<string, boolean> {
+  const filePath = resolveProvidersFilePath();
+  try {
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const parsed = JSON.parse(raw) as Partial<OrbitProvidersFile>;
+    const out: Record<string, boolean> = {};
+    if (
+      parsed.model_trust_overrides &&
+      typeof parsed.model_trust_overrides === "object"
+    ) {
+      for (const [k, v] of Object.entries(parsed.model_trust_overrides)) {
+        const clean = k.trim().toLowerCase();
+        const slash = clean.indexOf("/");
+        if (
+          slash > 0 &&
+          PROVIDER_ID_RE.test(clean.slice(0, slash)) &&
+          MODEL_ID_RE.test(clean.slice(slash + 1)) &&
+          typeof v === "boolean"
+        ) {
+          out[clean] = v;
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeOrbitProviders(
+  providers: OrbitProviderEntry[],
+  trustOverrides?: Record<string, boolean>,
+  modelTrustOverrides?: Record<string, boolean>
+): void {
+  const effectiveOverrides =
+    trustOverrides !== undefined ? trustOverrides : readProviderTrustOverrides();
+  const effectiveModelOverrides =
+    modelTrustOverrides !== undefined
+      ? modelTrustOverrides
+      : readModelTrustOverrides();
   const payload: OrbitProvidersFile = {
     version: 1,
     providers,
+    ...(Object.keys(effectiveOverrides).length > 0
+      ? { trust_overrides: effectiveOverrides }
+      : {}),
+    ...(Object.keys(effectiveModelOverrides).length > 0
+      ? { model_trust_overrides: effectiveModelOverrides }
+      : {}),
   };
   writeTextAtomic(resolveProvidersFilePath(), JSON.stringify(payload, null, 2));
+}
+
+export function setProviderTrustOverride(
+  providerId: string,
+  trustedLocal: boolean
+): { id: string; trusted_local: boolean } {
+  const id = providerId.trim().toLowerCase();
+  if (!PROVIDER_ID_RE.test(id)) {
+    throw new Error("invalid_provider_id");
+  }
+  const providers = readOrbitProviders();
+  const overrides = readProviderTrustOverrides();
+  const modelOverrides = readModelTrustOverrides();
+  const isBuiltIn = (BUILTIN_LOCAL_PROVIDERS as readonly string[]).includes(id);
+  if ((isBuiltIn && trustedLocal) || (!isBuiltIn && !trustedLocal)) {
+    delete overrides[id];
+  } else {
+    overrides[id] = Boolean(trustedLocal);
+  }
+  // Whole-provider shortcut clears stale per-model overrides under that provider
+  const prefix = `${id}/`;
+  for (const mk of Object.keys(modelOverrides)) {
+    if (mk.startsWith(prefix)) {
+      delete modelOverrides[mk];
+    }
+  }
+  writeOrbitProviders(providers, overrides, modelOverrides);
+  return { id, trusted_local: Boolean(trustedLocal) };
+}
+
+export function setModelTrustOverride(
+  modelId: string,
+  trustedLocal: boolean
+): { model: string; trusted_local: boolean } {
+  const clean = modelId.trim().toLowerCase();
+  const slash = clean.indexOf("/");
+  if (
+    slash <= 0 ||
+    !PROVIDER_ID_RE.test(clean.slice(0, slash)) ||
+    !MODEL_ID_RE.test(clean.slice(slash + 1))
+  ) {
+    throw new Error("invalid_model_id");
+  }
+  const providers = readOrbitProviders();
+  const overrides = readProviderTrustOverrides();
+  const modelOverrides = readModelTrustOverrides();
+  const provider = clean.slice(0, slash);
+
+  // Determine the provider's baseline trust (without model overrides)
+  const matchingEntry = providers.find(
+    (p) => p.enabled !== false && p.id === provider
+  );
+  let providerTrusted = (BUILTIN_LOCAL_PROVIDERS as readonly string[]).includes(
+    provider
+  );
+  if (matchingEntry) providerTrusted = matchingEntry.trusted_local;
+  if (provider in overrides) providerTrusted = overrides[provider];
+
+  if (Boolean(trustedLocal) === providerTrusted) {
+    // Matches provider default -> prune redundant override for clean T1 === T0 rollback
+    delete modelOverrides[clean];
+  } else {
+    modelOverrides[clean] = Boolean(trustedLocal);
+  }
+  writeOrbitProviders(providers, overrides, modelOverrides);
+  return { model: clean, trusted_local: Boolean(trustedLocal) };
 }
 
 function readSecretsMap(): Record<string, string> {
@@ -315,14 +448,17 @@ export function listOrbitProvidersPublic(): OrbitProviderPublicView[] {
 export function getProviderTrustSummary(): {
   trustedLocalProviders: string[];
   untrustedOverrides: string[];
+  modelTrustOverrides: Record<string, boolean>;
   directApiProviders: string[];
   externalLocalProviders: string[];
 } {
   const entries = readOrbitProviders().filter((p) => p.enabled !== false);
+  const overrides = readProviderTrustOverrides();
+  const modelOverrides = readModelTrustOverrides();
   const trusted = new Set<string>(BUILTIN_LOCAL_PROVIDERS);
-  const untrustedOverrides: string[] = [];
+  const untrustedSet = new Set<string>();
   const directApiProviders: string[] = [];
-  const externalLocalProviders: string[] = [];
+  const externalLocalSet = new Set<string>();
 
   for (const p of entries) {
     if (p.execution_mode === "direct_api") {
@@ -330,17 +466,47 @@ export function getProviderTrustSummary(): {
     }
     if (p.trusted_local) {
       trusted.add(p.id);
-      if (p.is_external_url) externalLocalProviders.push(p.id);
+      untrustedSet.delete(p.id);
+      if (p.is_external_url) externalLocalSet.add(p.id);
     } else if ((BUILTIN_LOCAL_PROVIDERS as readonly string[]).includes(p.id)) {
       trusted.delete(p.id);
-      untrustedOverrides.push(p.id);
+      untrustedSet.add(p.id);
     }
   }
+
+  for (const [pid, isTrusted] of Object.entries(overrides)) {
+    if (isTrusted) {
+      trusted.add(pid);
+      untrustedSet.delete(pid);
+      if (!(BUILTIN_LOCAL_PROVIDERS as readonly string[]).includes(pid)) {
+        externalLocalSet.add(pid);
+      }
+    } else {
+      trusted.delete(pid);
+      if ((BUILTIN_LOCAL_PROVIDERS as readonly string[]).includes(pid)) {
+        untrustedSet.add(pid);
+      }
+      externalLocalSet.delete(pid);
+    }
+  }
+
+  // Per-model trust overrides (exact `provider/model` entries honored first by isLocalModelId)
+  for (const [mid, isTrusted] of Object.entries(modelOverrides)) {
+    if (isTrusted) {
+      trusted.add(mid);
+      untrustedSet.delete(mid);
+    } else {
+      trusted.delete(mid);
+      untrustedSet.add(mid);
+    }
+  }
+
   return {
     trustedLocalProviders: [...trusted].sort(),
-    untrustedOverrides,
+    untrustedOverrides: [...untrustedSet].sort(),
+    modelTrustOverrides: modelOverrides,
     directApiProviders,
-    externalLocalProviders,
+    externalLocalProviders: [...externalLocalSet].sort(),
   };
 }
 

@@ -112,10 +112,24 @@ export function extractProviderFromModel(model: string): {
   };
 }
 
+/** True when `model` belongs to a built-in native local provider (`aiva/*`, `local/*`, `vllm/*`, `ollama/*`). */
+export function isBuiltinLocalModel(model: string): boolean {
+  const trimmed = model.trim();
+  if (!trimmed.includes("/")) return false;
+  const { provider } = extractProviderFromModel(trimmed);
+  return Boolean(
+    provider && (BUILTIN_LOCAL_PROVIDERS as readonly string[]).includes(provider)
+  );
+}
+
 /**
- * True when `model` belongs to one of the built-in local providers
- * (`aiva/*`, `local/*`, `vllm/*`, `ollama/*`) OR a user-configured provider
- * explicitly marked `trusted_local: true`.
+ * True when `model` is allowed for Local-Only bots/projects.
+ * Precedence (Model Override > Provider Default):
+ * 1. Exact model ID (`provider/model`) in `untrustedOverrides` -> false
+ * 2. Exact model ID (`provider/model`) in `trustedLocalProviders` -> true
+ * 3. Provider ID in `untrustedOverrides` -> false
+ * 4. Provider ID in `BUILTIN_LOCAL_PROVIDERS` or `trustedLocalProviders` -> true
+ * 5. Otherwise -> false
  */
 export function isLocalModelId(
   model: string,
@@ -124,22 +138,35 @@ export function isLocalModelId(
 ): boolean {
   const trimmed = model.trim();
   if (!trimmed.includes("/")) return false;
+  const modelLower = trimmed.toLowerCase();
   const { provider } = extractProviderFromModel(trimmed);
   if (!provider) return false;
 
+  const untrustedSet = new Set<string>();
   if (untrustedOverrides) {
     for (const u of untrustedOverrides) {
-      if (u.trim().toLowerCase() === provider) return false;
+      const clean = u.trim().toLowerCase();
+      if (clean) untrustedSet.add(clean);
     }
   }
+  const trustedSet = new Set<string>();
+  if (trustedLocalProviders) {
+    for (const t of trustedLocalProviders) {
+      const clean = t.trim().toLowerCase();
+      if (clean) trustedSet.add(clean);
+    }
+  }
+
+  // 1-2: Exact per-model override always beats provider-level defaults
+  if (untrustedSet.has(modelLower)) return false;
+  if (trustedSet.has(modelLower)) return true;
+
+  // 3-4: Provider-level trust / built-in local providers
+  if (untrustedSet.has(provider)) return false;
   if ((BUILTIN_LOCAL_PROVIDERS as readonly string[]).includes(provider)) {
     return true;
   }
-  if (trustedLocalProviders) {
-    for (const t of trustedLocalProviders) {
-      if (t.trim().toLowerCase() === provider) return true;
-    }
-  }
+  if (trustedSet.has(provider)) return true;
   return false;
 }
 

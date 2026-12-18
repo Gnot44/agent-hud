@@ -30,6 +30,7 @@ import {
   DEFAULT_LOCAL_MODEL,
   DIRECT_API_CAPABILITY_BADGE,
   extractProviderFromModel,
+  isBuiltinLocalModel,
   isLocalModelId,
 } from "@/lib/models-catalog";
 import { ProvidersStudioPanel } from "@/components/providers-studio-panel";
@@ -1279,8 +1280,11 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
   const formatModelOptionLabel = useCallback(
     (modelId: string): string => {
       const ok = isModelProviderConnected(modelId);
-      const localityTag = isTrustedLocalModel(modelId)
-        ? "[🔒 LOCAL]"
+      const localAllowed = isTrustedLocalModel(modelId);
+      const localityTag = localAllowed
+        ? isBuiltinLocalModel(modelId)
+          ? "[🔒 LOCAL]"
+          : "[🔒 อนุญาต Local]"
         : "[☁️ CLOUD]";
       const modeSuffix = isDirectApiModel(modelId)
         ? " • 💬 Direct API (ตอบข้อความ/สรุปงาน)"
@@ -1296,15 +1300,20 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
     form.slug.trim().length > 0 &&
     bots.some((b) => b.slug === form.slug.trim());
 
-  // Phase E + H: local-first model ordering honoring dynamic Trusted LOCAL-ONLY providers
+  // Phase E + H + I: 3-tier ordering (Native Local -> Approved Local -> Cloud)
   const sortedModels = useMemo(() => {
-    const local: string[] = [];
+    const nativeLocal: string[] = [];
+    const approvedLocal: string[] = [];
     const cloud: string[] = [];
     for (const m of models) {
-      if (isTrustedLocalModel(m)) local.push(m);
-      else cloud.push(m);
+      if (isTrustedLocalModel(m)) {
+        if (isBuiltinLocalModel(m)) nativeLocal.push(m);
+        else approvedLocal.push(m);
+      } else {
+        cloud.push(m);
+      }
     }
-    return [...local, ...cloud];
+    return [...nativeLocal, ...approvedLocal, ...cloud];
   }, [models, isTrustedLocalModel]);
 
   // Phase E + H: New Bot model options — local-only bots only offer trusted local models
@@ -1848,6 +1857,21 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
                 )}
               </div>
             </div>
+            {effectiveModel && (
+              <div
+                className={`rounded border px-2 py-1 text-[10px] font-semibold ${
+                  isTrustedLocalModel(effectiveModel)
+                    ? "border-violet-500/40 bg-violet-950/35 text-violet-200"
+                    : "border-amber-500/40 bg-amber-950/35 text-amber-200"
+                }`}
+              >
+                {isTrustedLocalModel(effectiveModel)
+                  ? isBuiltinLocalModel(effectiveModel)
+                    ? `🔒 โมเดล Local ภายในเครื่อง (${effectiveModel}) — ทำงานในบอทและโปรเจกต์ที่ล็อก Local-Only ได้`
+                    : `🔒 โมเดลนี้อนุญาตทำงาน Local ได้ (${effectiveModel}) — ใช้กับบอทและโปรเจกต์ที่ล็อก Local-Only ได้ตามสิทธิ์ที่คุณอนุมัติไว้`
+                  : `☁️ โมเดล Cloud ปกติ (${effectiveModel}) — ใช้ในบอท/โปรเจกต์ที่ล็อก Local-Only ไม่ได้ (คลิกอนุญาตรายโมเดลได้ที่แท็บ 🔌 AI Models & API)`}
+              </div>
+            )}
             {effectiveModel && !isModelProviderConnected(effectiveModel) && (
               <div className="rounded border border-amber-500/40 bg-amber-950/40 px-2 py-1 text-[10px] text-amber-200">
                 ⚠️ Provider ของโมเดล <code>{effectiveModel}</code> ยังไม่ได้ผูก API Key — สามารถตั้งค่าคีย์ได้ในแท็บ <strong>🔌 AI Models &amp; API</strong> หรือสลับไปใช้โมเดล 🟢

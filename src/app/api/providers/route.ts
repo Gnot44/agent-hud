@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { rejectIfLanRequest } from "@/lib/lan-auth";
 import { verifyLocalMutationRequest } from "@/lib/request-guard";
 import {
+  BUILTIN_LOCAL_PROVIDERS,
   EXTERNAL_LOCAL_WARNING_TEXT,
   PROVIDER_PRESETS,
   type ModelExecutionMode,
@@ -16,6 +17,8 @@ import {
   readOpenCodeAndOrbitCatalog,
   readProviderSecretInternal,
   sanitizeModelIds,
+  setModelTrustOverride,
+  setProviderTrustOverride,
   upsertOrbitProvider,
   validateProviderBaseUrl,
 } from "@/lib/providers-registry";
@@ -104,6 +107,8 @@ export async function GET(req: NextRequest) {
     presets: PROVIDER_PRESETS,
     opencode_installed: detectOpenCodeCliInstalled(),
     trusted_local_providers: trust.trustedLocalProviders,
+    untrusted_local_overrides: trust.untrustedOverrides,
+    model_trust_overrides: trust.modelTrustOverrides,
     direct_api_providers: trust.directApiProviders,
     external_local_providers: trust.externalLocalProviders,
   });
@@ -144,6 +149,80 @@ export async function POST(req: NextRequest) {
       api_key: body.api_key,
       model: body.model,
     });
+  }
+
+  if (body.action === "set_trust") {
+    const targetId = String(body.id ?? "")
+      .trim()
+      .toLowerCase();
+    if (!PROVIDER_ID_RE.test(targetId)) {
+      return NextResponse.json(
+        { error: "invalid_provider_id" },
+        { status: 400 }
+      );
+    }
+    const trustFlag = body.trusted_local === true;
+    const isBuiltIn = (BUILTIN_LOCAL_PROVIDERS as readonly string[]).includes(
+      targetId
+    );
+    if (trustFlag && !isBuiltIn && body.confirm_external_local !== true) {
+      return NextResponse.json(
+        {
+          error: "confirm_external_local_required",
+          is_external_url: true,
+          warning: EXTERNAL_LOCAL_WARNING_TEXT,
+        },
+        { status: 400 }
+      );
+    }
+    const updated = setProviderTrustOverride(targetId, trustFlag);
+    const trust = getProviderTrustSummary();
+    return NextResponse.json({
+      ok: true,
+      override: updated,
+      trusted_local_providers: trust.trustedLocalProviders,
+      untrusted_local_overrides: trust.untrustedOverrides,
+      model_trust_overrides: trust.modelTrustOverrides,
+    });
+  }
+
+  if (body.action === "set_model_trust") {
+    const rawModel = String(body.model ?? "").trim().toLowerCase();
+    const slash = rawModel.indexOf("/");
+    const provPart = slash > 0 ? rawModel.slice(0, slash) : "";
+    if (!provPart || !PROVIDER_ID_RE.test(provPart)) {
+      return NextResponse.json(
+        { error: "invalid_model_id" },
+        { status: 400 }
+      );
+    }
+    const trustFlag = body.trusted_local === true;
+    const isBuiltIn = (BUILTIN_LOCAL_PROVIDERS as readonly string[]).includes(
+      provPart
+    );
+    if (trustFlag && !isBuiltIn && body.confirm_external_local !== true) {
+      return NextResponse.json(
+        {
+          error: "confirm_external_local_required",
+          is_external_url: true,
+          warning: EXTERNAL_LOCAL_WARNING_TEXT,
+        },
+        { status: 400 }
+      );
+    }
+    try {
+      const updated = setModelTrustOverride(rawModel, trustFlag);
+      const trust = getProviderTrustSummary();
+      return NextResponse.json({
+        ok: true,
+        override: updated,
+        trusted_local_providers: trust.trustedLocalProviders,
+        untrusted_local_overrides: trust.untrustedOverrides,
+        model_trust_overrides: trust.modelTrustOverrides,
+      });
+    } catch {
+      return NextResponse.json({ error: "invalid_model_id" }, { status: 400 });
+    }
   }
 
   const id = String(body.id ?? "")

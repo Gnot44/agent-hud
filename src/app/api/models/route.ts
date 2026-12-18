@@ -91,6 +91,7 @@ export async function GET(req: NextRequest) {
     connected_providers: connectedProviders,
     trusted_local_providers: trust.trustedLocalProviders,
     untrusted_local_overrides: trust.untrustedOverrides,
+    model_trust_overrides: trust.modelTrustOverrides,
     direct_api_providers: trust.directApiProviders,
     external_local_providers: trust.externalLocalProviders,
     opencode_installed: opencodeInstalled,

@@ -28,16 +28,16 @@ built-in `node:sqlite` (WAL)**.
     against cloud bots).
   - **`🏢 Team & Bots` (6-Tab Studio):** `🤖 จัดการบอท` (unified **Core System
     Roles `BUILDER / QA / CRITIC`** + custom roster bots in one place with
-    per-worker `🔒 LOCAL-ONLY` locks, `[🔒 LOCAL]` vs `[☁️ CLOUD]` badges &
-    non-local warnings, `+ New Bot`, `✏️ Edit Bot` full CRUD, and per-bot
-    exclusive skills `<bot>/skills/<skill>/SKILL.md`), `📁 จัดการโปรเจกต์`
-    (3-tier per-project policy `☁️ Standard` / `📐 Hybrid: Cloud Direct-API Plan
-    • Local Agent Run` / `🔒 Strict Local-Only 100%` + decoupled `🕵️ Metadata-Only`
-    log redaction saved outside git in `~/.gemini/orbit-projects.json`),
-    `🔌 AI Models & API`, `🏛️ ออกแบบแผนกใหม่` (6 enterprise blueprints +
-    `Command & Strategy` consultation), `🧠 ความจำบอท` (`<= 2 KB` capped
-    memory vs `🧼 Strict Zero-Memory`), and `⏰ ตั้งเวลาอัตโนมัติ` (`Paused-by-Default`
-    routines).
+    per-worker `🔒 LOCAL-ONLY` locks, 3-state `[🔒 LOCAL]` / `[🔒 อนุญาต Local]` /
+    `[☁️ CLOUD]` dropdown labels + status banner in `+ New Bot` / `✏️ Edit Bot`,
+    non-local warnings, full CRUD, and per-bot exclusive skills
+    `<bot>/skills/<skill>/SKILL.md`), `📁 จัดการโปรเจกต์` (3-tier per-project
+    policy `☁️ Standard` / `📐 Hybrid: Cloud Direct-API Plan • Local Agent Run` /
+    `🔒 Strict Local-Only 100%` + decoupled `🕵️ Metadata-Only` log redaction
+    saved outside git in `~/.gemini/orbit-projects.json`), `🔌 AI Models & API`,
+    `🏛️ ออกแบบแผนกใหม่` (6 enterprise blueprints + `Command & Strategy`
+    consultation), `🧠 ความจำบอท` (`<= 2 KB` capped memory vs `🧼 Strict
+    Zero-Memory`), and `⏰ ตั้งเวลาอัตโนมัติ` (`Paused-by-Default` routines).
 - **Hybrid `🔌 AI Models & API` Studio (With or Without OpenCode)**:
   - **Write-Only Secrets Outside Git & SQLite:** API keys live only in
     `~/.gemini/orbit-secrets/` (`GET` returns `has_api_key: boolean` only; blocked
@@ -53,11 +53,13 @@ built-in `node:sqlite` (WAL)**.
     **`💬 ตอบข้อความ/สรุปงานเท่านั้น (Direct API — ไม่แก้ไฟล์/ไม่รันคำสั่ง)`**, with
     `AbortController` Force-Kill and RAM-only ephemeral viewing for confidential
     bots.
-  - **User-Controlled `🔒 Trusted LOCAL-ONLY`:** Freely mark any local or
-    company-approved gateway provider as trusted for `local_only: true` bots
-    (enforced across all 5 TS + PowerShell layers). External/internet URLs are
-    never hard-blocked, surfacing an explicit amber warning & confirmation gate
-    instead.
+  - **Per-Model & Provider-Level `🔒 อนุญาตทำงาน Local ได้` (With Confirmation Pop-up):**
+    Click any individual model chip (across both OpenCode Desktop and Orbit
+    Studio providers) or use the provider-level shortcut to grant/revoke Local
+    permission (`Model Override > Provider Default`, stored in
+    `~/.gemini/orbit-providers.json` and enforced identically across all 5 TS +
+    PowerShell layers). Approving any external/cloud model or provider requires
+    acknowledging a generic risk confirmation Pop-up first.
 - **Universal Cross-Team Handoff (`↪ ส่งต่อ`)** — 1-click structured 5-point
   handoff brief across any department (`Engineering ↪ Marketing ↪ Office`
   Draft-Only) with 3D parcel flight animation, strictly blocking confidential

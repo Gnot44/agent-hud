@@ -660,4 +660,258 @@ describe("Phase I — Unified Bots & 3-Tier Project Policy Registry", () => {
       fs.rmSync(scratchDir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("supports action='set_trust' for OpenCode Desktop providers with confirmation popup guard and fail-closed revocation", async () => {
+    const scratchDir = path.join(process.cwd(), ".tmp-phase-i-trust-override");
+    fs.mkdirSync(scratchDir, { recursive: true });
+    try {
+      upsertProjectPolicy({
+        path: scratchDir,
+        policy: "strict_local",
+        metadata_only: true,
+      });
+      upsertRoleConfig("aiva", "opencode/deepseek-v4.1-flash-free", {
+        localOnly: false,
+      });
+
+      // Before trust override: opencode/deepseek is blocked on strict_local
+      const blockedBefore = executeDispatch({
+        target: "builder",
+        prompt: "Review internal draft",
+        working_dir: scratchDir,
+        dry_run: true,
+      });
+      expect(blockedBefore.status).toBe(400);
+
+      // Enabling trusted_local without confirm_external_local must be rejected 400
+      const noConfirmRes = await postProvidersApi(
+        new NextRequest("http://localhost:3000/api/providers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_trust",
+            id: "opencode",
+            trusted_local: true,
+          }),
+        })
+      );
+      expect(noConfirmRes.status).toBe(400);
+      const noConfirmJson = (await noConfirmRes.json()) as { error?: string };
+      expect(noConfirmJson.error).toBe("confirm_external_local_required");
+
+      // Enabling trusted_local WITH confirm_external_local: true unlocks opencode for strict_local & office-ops
+      const confirmRes = await postProvidersApi(
+        new NextRequest("http://localhost:3000/api/providers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_trust",
+            id: "opencode",
+            trusted_local: true,
+            confirm_external_local: true,
+          }),
+        })
+      );
+      expect(confirmRes.status).toBe(200);
+
+      const allowedAfter = executeDispatch({
+        target: "builder",
+        prompt: "Review internal draft",
+        working_dir: scratchDir,
+        dry_run: true,
+      });
+      expect(allowedAfter.status).toBe(200);
+
+      // Revoking trusted_local: false immediately fails closed again
+      const revokeRes = await postProvidersApi(
+        new NextRequest("http://localhost:3000/api/providers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_trust",
+            id: "opencode",
+            trusted_local: false,
+          }),
+        })
+      );
+      expect(revokeRes.status).toBe(200);
+
+      const blockedAgain = executeDispatch({
+        target: "builder",
+        prompt: "Review internal draft",
+        working_dir: scratchDir,
+        dry_run: true,
+      });
+      expect(blockedAgain.status).toBe(400);
+    } finally {
+      fs.rmSync(scratchDir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports per-model Local-Trust allow/deny precedence over provider defaults (TS, API, and offline PowerShell CLI)", async () => {
+    const scratchDir = path.join(process.cwd(), ".tmp-phase-i-model-trust");
+    fs.mkdirSync(scratchDir, { recursive: true });
+    const promptFile = path.join(scratchDir, ".aiva-prompt.md");
+    const psScript = path.join(
+      process.cwd(),
+      "starter-vault",
+      "bin",
+      "invoke-aiva.ps1"
+    );
+
+    try {
+      upsertProjectPolicy({
+        path: scratchDir,
+        policy: "strict_local",
+        metadata_only: true,
+      });
+
+      // 1) Enabling a single Cloud model WITHOUT confirm_external_local must fail 400
+      const noConfirm = await postProvidersApi(
+        new NextRequest("http://localhost:3000/api/providers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_model_trust",
+            model: "google/gemini-2.5-flash-lite",
+            trusted_local: true,
+          }),
+        })
+      );
+      expect(noConfirm.status).toBe(400);
+      expect(((await noConfirm.json()) as { error?: string }).error).toBe(
+        "confirm_external_local_required"
+      );
+
+      // 2) Confirm ONLY google/gemini-2.5-flash-lite -> allows ONLY that model, keeps sibling google/gemini-3.8-flash BLOCKED!
+      const allowOne = await postProvidersApi(
+        new NextRequest("http://localhost:3000/api/providers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_model_trust",
+            model: "google/gemini-2.5-flash-lite",
+            trusted_local: true,
+            confirm_external_local: true,
+          }),
+        })
+      );
+      expect(allowOne.status).toBe(200);
+
+      upsertRoleConfig("aiva", "google/gemini-2.5-flash-lite", {
+        localOnly: true,
+      });
+      const allowedOneRes = executeDispatch({
+        target: "builder",
+        prompt: "Check allowed model",
+        working_dir: scratchDir,
+        dry_run: true,
+      });
+      expect(allowedOneRes.status).toBe(200);
+
+      // Sibling model under same provider `google` MUST STILL BE BLOCKED
+      upsertRoleConfig("aiva", "google/gemini-3.8-flash", { localOnly: false });
+      const blockedSiblingRes = executeDispatch({
+        target: "builder",
+        prompt: "Check sibling model",
+        working_dir: scratchDir,
+        dry_run: true,
+      });
+      expect(blockedSiblingRes.status).toBe(400);
+
+      // 3) Provider allow + single-model DENY: trust whole `google` provider, then deny `google/gemini-3.8-flash`
+      const allowAllGoogle = await postProvidersApi(
+        new NextRequest("http://localhost:3000/api/providers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_trust",
+            id: "google",
+            trusted_local: true,
+            confirm_external_local: true,
+          }),
+        })
+      );
+      expect(allowAllGoogle.status).toBe(200);
+
+      const denyOne = await postProvidersApi(
+        new NextRequest("http://localhost:3000/api/providers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_model_trust",
+            model: "google/gemini-3.8-flash",
+            trusted_local: false,
+          }),
+        })
+      );
+      expect(denyOne.status).toBe(200);
+
+      // Denied model is blocked even though `google` provider is trusted!
+      const blockedDeniedModel = executeDispatch({
+        target: "builder",
+        prompt: "Denied model under trusted provider",
+        working_dir: scratchDir,
+        dry_run: true,
+      });
+      expect(blockedDeniedModel.status).toBe(400);
+
+      // Offline PowerShell CLI also blocks the denied model with exit 2 [PROJECT-POLICY GUARD]
+      fs.writeFileSync(promptFile, "Offline per-model deny check", "utf-8");
+      const psDenied = spawnSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          psScript,
+          "-WorkingDirectory",
+          scratchDir,
+          "-Role",
+          "Builder",
+          "-Model",
+          "google/gemini-3.8-flash",
+          "-HudUrl",
+          "http://127.0.0.1:19999",
+          "-TaskPromptFile",
+          promptFile,
+          "-DeletePromptFile",
+        ],
+        {
+          encoding: "utf-8",
+          env: { ...process.env, AIVA_ACTIVE_ROLE: "", AIVA_CALL_DEPTH: "0" },
+        }
+      );
+      expect(psDenied.status).toBe(2);
+      expect(psDenied.stdout + psDenied.stderr).toContain("PROJECT-POLICY GUARD");
+
+      // 4) Whole-provider revoke clears stale per-model allows under that provider
+      const revokeAllGoogle = await postProvidersApi(
+        new NextRequest("http://localhost:3000/api/providers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_trust",
+            id: "google",
+            trusted_local: false,
+          }),
+        })
+      );
+      expect(revokeAllGoogle.status).toBe(200);
+
+      upsertRoleConfig("aiva", "google/gemini-2.5-flash-lite", {
+        localOnly: false,
+      });
+      const blockedAfterProviderRevoke = executeDispatch({
+        target: "builder",
+        prompt: "Must be blocked after whole-provider revoke",
+        working_dir: scratchDir,
+        dry_run: true,
+      });
+      expect(blockedAfterProviderRevoke.status).toBe(400);
+    } finally {
+      fs.rmSync(scratchDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

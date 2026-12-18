@@ -19,7 +19,9 @@ import {
   DIRECT_API_CAPABILITY_BADGE,
   EXTERNAL_LOCAL_WARNING_TEXT,
   PROVIDER_PRESETS,
+  isBuiltinLocalModel,
   isExternalBaseUrl,
+  isLocalModelId,
   type ModelExecutionMode,
   type ProviderPresetTemplate,
   type ProviderProtocol,
@@ -53,6 +55,21 @@ export function ProvidersStudioPanel({
   const [opencodeLiveProviders, setOpencodeLiveProviders] = useState<
     Record<string, string[]>
   >({});
+  const [trustedLocalProviders, setTrustedLocalProviders] = useState<string[]>([
+    "aiva",
+    "local",
+    "vllm",
+    "ollama",
+  ]);
+  const [untrustedLocalOverrides, setUntrustedLocalOverrides] = useState<
+    string[]
+  >([]);
+  const [trustModalTarget, setTrustModalTarget] = useState<
+    | { kind: "provider"; id: string; models: string[] }
+    | { kind: "model"; id: string; model: string }
+    | null
+  >(null);
+  const [trustModalChecked, setTrustModalChecked] = useState(false);
   const [opencodeInstalled, setOpencodeInstalled] = useState<boolean>(true);
   const [loading, setLoading] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -91,6 +108,8 @@ export function ProvidersStudioPanel({
         const data = (await res.json()) as {
           providers?: PublicProviderRow[];
           opencode_live_providers?: Record<string, string[]>;
+          trusted_local_providers?: string[];
+          untrusted_local_overrides?: string[];
           opencode_installed?: boolean;
         };
         if (Array.isArray(data.providers)) setProviders(data.providers);
@@ -99,6 +118,12 @@ export function ProvidersStudioPanel({
           typeof data.opencode_live_providers === "object"
         ) {
           setOpencodeLiveProviders(data.opencode_live_providers);
+        }
+        if (Array.isArray(data.trusted_local_providers)) {
+          setTrustedLocalProviders(data.trusted_local_providers);
+        }
+        if (Array.isArray(data.untrusted_local_overrides)) {
+          setUntrustedLocalOverrides(data.untrusted_local_overrides);
         }
         if (typeof data.opencode_installed === "boolean") {
           setOpencodeInstalled(data.opencode_installed);
@@ -315,6 +340,126 @@ export function ProvidersStudioPanel({
       });
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function applyProviderTrust(
+    providerId: string,
+    trustedLocal: boolean,
+    confirmExternalLocal: boolean
+  ) {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch("/api/providers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "set_trust",
+          id: providerId,
+          trusted_local: trustedLocal,
+          confirm_external_local: confirmExternalLocal,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        warning?: string;
+      };
+      if (res.ok && data.ok) {
+        setStatusMsg({
+          ok: true,
+          msg: trustedLocal
+            ? `✓ อนุมัติทั้งค่าย "${providerId}" ทำงาน Local ได้แล้ว — สามารถเลือกใช้ในบอทและโปรเจกต์ที่ล็อก Local-Only ได้ทันที`
+            : `✓ ปิดสิทธิ์ทำงาน Local ทั้งค่าย "${providerId}" แล้ว — กลับสู่สถานะ ☁️ Cloud / Non-Local`,
+        });
+        setTrustModalTarget(null);
+        setTrustModalChecked(false);
+        invalidateBotsCache();
+        await loadProviders();
+        onProvidersChanged?.();
+        window.dispatchEvent(new CustomEvent("agent-hud:bots-updated"));
+      } else {
+        setStatusMsg({
+          ok: false,
+          msg: `ตั้งค่าสิทธิ์ไม่สำเร็จ (${res.status}): ${data.warning ?? data.error ?? "error"}`,
+        });
+      }
+    } catch (e) {
+      setStatusMsg({
+        ok: false,
+        msg: e instanceof Error ? e.message : "Network error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyModelTrust(
+    modelRef: string,
+    trustedLocal: boolean,
+    confirmExternalLocal: boolean
+  ) {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch("/api/providers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "set_model_trust",
+          model: modelRef,
+          trusted_local: trustedLocal,
+          confirm_external_local: confirmExternalLocal,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        warning?: string;
+      };
+      if (res.ok && data.ok) {
+        setStatusMsg({
+          ok: true,
+          msg: trustedLocal
+            ? `✓ อนุมัติโมเดล "${modelRef}" ทำงาน Local ได้แล้ว — พร้อมแสดงป้าย [🔒 อนุญาต Local] ในรายการเลือกโมเดล`
+            : `✓ ปิดสิทธิ์ทำงาน Local ของโมเดล "${modelRef}" แล้ว — กลับสู่สถานะ ☁️ Cloud / Non-Local`,
+        });
+        setTrustModalTarget(null);
+        setTrustModalChecked(false);
+        invalidateBotsCache();
+        await loadProviders();
+        onProvidersChanged?.();
+        window.dispatchEvent(new CustomEvent("agent-hud:bots-updated"));
+      } else {
+        setStatusMsg({
+          ok: false,
+          msg: `ตั้งค่าสิทธิ์รายโมเดลไม่สำเร็จ (${res.status}): ${data.warning ?? data.error ?? "error"}`,
+        });
+      }
+    } catch (e) {
+      setStatusMsg({
+        ok: false,
+        msg: e instanceof Error ? e.message : "Network error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleModelChipClick(providerId: string, modelRef: string) {
+    const currentlyAllowed = isLocalModelId(
+      modelRef,
+      trustedLocalProviders,
+      untrustedLocalOverrides
+    );
+    if (currentlyAllowed) {
+      void applyModelTrust(modelRef, false, false);
+    } else if (isBuiltinLocalModel(modelRef)) {
+      void applyModelTrust(modelRef, true, true);
+    } else {
+      setTrustModalChecked(false);
+      setTrustModalTarget({ kind: "model", id: providerId, model: modelRef });
     }
   }
 
@@ -748,40 +893,252 @@ export function ProvidersStudioPanel({
               </span>
             </h3>
             <span className="text-[9px] text-slate-400">
-              พร้อมเลือกใช้ใน Dropdown บนการ์ดบอททันที (บอทที่ติดป้าย 🔒 LOCAL-ONLY จะแสดงเฉพาะค่าย Local; บอท Marketing/ทั่วไปเลือกได้ครบทุกค่าย)
+              คลิกที่ชิปชื่อโมเดลเพื่อเปิด/ปิดสิทธิ์ 🔒 อนุญาตทำงาน Local รายตัว หรือใช้ปุ่มมุมขวาเพื่อตั้งค่าทั้งค่าย
             </span>
           </div>
           <div className="space-y-1.5">
-            {Object.entries(opencodeLiveProviders).map(([pid, modelRefs]) => (
-              <div
-                key={pid}
-                className="rounded-md border border-slate-800 bg-slate-950/70 px-2.5 py-2"
-              >
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-bold uppercase text-slate-100">
-                    {pid}
-                  </span>
-                  <span className="rounded border border-emerald-500/40 bg-emerald-950/50 px-1.5 py-0.2 font-mono text-[9px] font-bold text-emerald-300">
-                    🟢 Connected in OpenCode ({modelRefs.length} models)
-                  </span>
-                  <span className="rounded border border-cyan-500/40 bg-cyan-950/50 px-1.5 py-0.2 text-[9px] font-bold text-cyan-200">
-                    🛠️ Full Agent (OpenCode)
-                  </span>
-                </div>
-                <div className="mt-1.5 flex max-h-24 flex-wrap gap-1 overflow-y-auto">
-                  {modelRefs.map((ref) => (
-                    <span
-                      key={ref}
-                      className="rounded bg-slate-800/80 px-1.5 py-0.2 font-mono text-[9px] text-slate-300"
+            {Object.entries(opencodeLiveProviders).map(([pid, modelRefs]) => {
+              const allowedCount = modelRefs.filter((ref) =>
+                isLocalModelId(
+                  ref,
+                  trustedLocalProviders,
+                  untrustedLocalOverrides
+                )
+              ).length;
+              const allAllowed =
+                modelRefs.length > 0 && allowedCount === modelRefs.length;
+              const someAllowed = allowedCount > 0 && !allAllowed;
+              return (
+                <div
+                  key={pid}
+                  className="rounded-md border border-slate-800 bg-slate-950/70 px-2.5 py-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold uppercase text-slate-100">
+                        {pid}
+                      </span>
+                      <span className="rounded border border-emerald-500/40 bg-emerald-950/50 px-1.5 py-0.2 font-mono text-[9px] font-bold text-emerald-300">
+                        🟢 Connected in OpenCode ({modelRefs.length} models)
+                      </span>
+                      <span className="rounded border border-cyan-500/40 bg-cyan-950/50 px-1.5 py-0.2 text-[9px] font-bold text-cyan-200">
+                        🛠️ Full Agent (OpenCode)
+                      </span>
+                      {allAllowed ? (
+                        <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/50 bg-violet-950/60 px-1.5 py-0.2 font-mono text-[9px] font-bold text-violet-200">
+                          <Lock className="h-2.5 w-2.5" />
+                          🔒 อนุญาตทำงาน Local ได้ (ทั้งค่าย)
+                        </span>
+                      ) : someAllowed ? (
+                        <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/50 bg-violet-950/60 px-1.5 py-0.2 font-mono text-[9px] font-bold text-violet-200">
+                          <Lock className="h-2.5 w-2.5" />
+                          🔒 อนุญาตทำงาน Local ได้ ({allowedCount}/{modelRefs.length} โมเดล)
+                        </span>
+                      ) : (
+                        <span className="rounded border border-amber-500/40 bg-amber-950/40 px-1.5 py-0.2 font-mono text-[9px] font-bold text-amber-300">
+                          ☁️ Cloud / Non-Local
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        if (allAllowed) {
+                          void applyProviderTrust(pid, false, false);
+                        } else if (
+                          ["aiva", "local", "vllm", "ollama"].includes(
+                            pid.toLowerCase()
+                          )
+                        ) {
+                          void applyProviderTrust(pid, true, true);
+                        } else {
+                          setTrustModalChecked(false);
+                          setTrustModalTarget({
+                            kind: "provider",
+                            id: pid,
+                            models: modelRefs,
+                          });
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-bold transition-colors disabled:opacity-40 ${
+                        allAllowed
+                          ? "border-slate-600 bg-slate-900 text-slate-300 hover:border-rose-500/50 hover:text-rose-200"
+                          : "border-amber-500/60 bg-amber-950/50 text-amber-200 hover:bg-amber-900/60"
+                      }`}
                     >
-                      {ref}
-                    </span>
-                  ))}
+                      <Lock className="h-3 w-3" />
+                      {allAllowed
+                        ? "ปิดสิทธิ์ Local ทั้งค่าย"
+                        : "อนุญาตทั้งค่ายทำงาน Local"}
+                    </button>
+                  </div>
+                  <div className="mt-1.5 flex max-h-28 flex-wrap gap-1 overflow-y-auto">
+                    {modelRefs.map((ref) => {
+                      const modelAllowed = isLocalModelId(
+                        ref,
+                        trustedLocalProviders,
+                        untrustedLocalOverrides
+                      );
+                      return (
+                        <button
+                          key={ref}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleModelChipClick(pid, ref)}
+                          title={
+                            modelAllowed
+                              ? "อนุญาตทำงาน Local ได้ — คลิกเพื่อปิดสิทธิ์เฉพาะโมเดลนี้"
+                              : "โหมด Cloud ปกติ — คลิกเพื่ออนุญาตให้โมเดลนี้ทำงาน Local ได้ (มี Pop-up ยืนยัน)"
+                          }
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px] transition-colors disabled:opacity-40 ${
+                            modelAllowed
+                              ? "border-violet-500/60 bg-violet-950/60 font-semibold text-violet-200 hover:border-rose-500/50"
+                              : "border-slate-700/80 bg-slate-800/80 text-slate-300 hover:border-amber-500/60 hover:text-amber-200"
+                          }`}
+                        >
+                          <span>{modelAllowed ? "🔒" : "☁️"}</span>
+                          <span>{ref}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
+      )}
+
+      {/* Confirmation Pop-up Modal for enabling Local permission on a single model OR whole provider */}
+      {trustModalTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ยืนยันอนุญาตทำงาน Local ได้"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md space-y-3 rounded-xl border border-amber-500/60 bg-[#0F1624] p-4 shadow-2xl">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+              <div>
+                <h4 className="text-[13px] font-bold text-amber-200">
+                  {trustModalTarget.kind === "model" ? (
+                    <>
+                      ⚠️ คำเตือน: ยืนยันอนุญาตโมเดล{" "}
+                      <span className="rounded bg-amber-950/60 px-1.5 py-0.5 font-mono text-amber-300">
+                        {trustModalTarget.model}
+                      </span>{" "}
+                      ทำงาน Local ได้
+                    </>
+                  ) : (
+                    <>
+                      ⚠️ คำเตือน: ยืนยันอนุญาตทั้งค่าย{" "}
+                      <span className="rounded bg-amber-950/60 px-1.5 py-0.5 font-mono uppercase text-amber-300">
+                        {trustModalTarget.id}
+                      </span>{" "}
+                      ทำงาน Local ได้
+                    </>
+                  )}
+                </h4>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                  {trustModalTarget.kind === "model" ? (
+                    <>
+                      เมื่อยืนยัน เฉพาะโมเดล{" "}
+                      <strong className="font-mono text-amber-300">
+                        {trustModalTarget.model}
+                      </strong>{" "}
+                      จะได้รับสิทธิ์{" "}
+                      <strong className="font-bold text-violet-300">
+                        🔒 อนุญาตทำงาน Local ได้
+                      </strong>{" "}
+                      (ใช้กับบอทและโปรเจกต์ที่ล็อก{" "}
+                      <strong className="font-bold text-violet-300">
+                        Local-Only
+                      </strong>{" "}
+                      ได้ทันที โดยโมเดลอื่นในค่ายเดียวกันจะยังคงถูกจำกัดเป็น Cloud ตามเดิม)
+                    </>
+                  ) : (
+                    <>
+                      เมื่อยืนยัน โมเดลทั้งหมดของค่าย{" "}
+                      <strong className="font-mono text-amber-300">
+                        {trustModalTarget.id}/*
+                      </strong>{" "}
+                      ({trustModalTarget.models.slice(0, 3).join(", ")}
+                      {trustModalTarget.models.length > 3
+                        ? ` และอีก ${trustModalTarget.models.length - 3} โมเดล`
+                        : ""}
+                      ) จะได้รับสิทธิ์{" "}
+                      <strong className="font-bold text-violet-300">
+                        🔒 อนุญาตทำงาน Local ได้
+                      </strong>{" "}
+                      สำหรับบอทและโปรเจกต์ที่ล็อก{" "}
+                      <strong className="font-bold text-violet-300">
+                        Local-Only
+                      </strong>{" "}
+                      ทุกตัว
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+            <div className="rounded-lg border border-rose-500/40 bg-rose-950/35 px-3 py-2 text-[10px] leading-relaxed text-rose-200">
+              <strong>ความเสี่ยงด้านความลับข้อมูล:</strong> หาก{" "}
+              <span className="font-mono">
+                {trustModalTarget.kind === "model"
+                  ? trustModalTarget.model
+                  : trustModalTarget.id}
+              </span>{" "}
+              ไม่ได้รันอยู่บนเครื่องภายในหรือเซิร์ฟเวอร์ที่องค์กรรับรองความปลอดภัย
+              ข้อความ โค้ด หรือไฟล์ที่บอทอ่านจะถูกส่งออกไปประมวลผลยังเซิร์ฟเวอร์ภายนอกทันที
+            </div>
+            <label className="flex cursor-pointer items-start gap-2 rounded-md border border-slate-700 bg-slate-900/80 px-2.5 py-2 text-[10px] font-semibold text-slate-200">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={trustModalChecked}
+                onChange={(e) => setTrustModalChecked(e.target.checked)}
+              />
+              <span>
+                ฉันรับทราบความเสี่ยงด้านข้อมูล และยืนยันอนุญาตให้{" "}
+                <span className="font-mono text-amber-300">
+                  {trustModalTarget.kind === "model"
+                    ? trustModalTarget.model
+                    : `ทั้งค่าย ${trustModalTarget.id.toUpperCase()}`}
+                </span>{" "}
+                ทำงานในโหมด 🔒 Local ได้
+              </span>
+            </label>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                className={BTN_CLS}
+                disabled={busy}
+                onClick={() => {
+                  setTrustModalTarget(null);
+                  setTrustModalChecked(false);
+                }}
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={busy || !trustModalChecked}
+                onClick={() => {
+                  if (trustModalTarget.kind === "model") {
+                    void applyModelTrust(trustModalTarget.model, true, true);
+                  } else {
+                    void applyProviderTrust(trustModalTarget.id, true, true);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-500/60 bg-amber-600 px-3 py-1.5 text-[11px] font-bold text-slate-950 hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Lock className="h-3.5 w-3.5" />
+                ยืนยันอนุญาตทำงาน Local ได้
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Configured Providers List */}
@@ -854,14 +1211,35 @@ export function ProvidersStudioPanel({
                       {p.protocol} • {p.base_url}
                     </div>
                     <div className="mt-1 flex flex-wrap gap-1">
-                      {p.models.map((m) => (
-                        <span
-                          key={m}
-                          className="rounded bg-slate-800/80 px-1.5 py-0.2 font-mono text-[9px] text-slate-300"
-                        >
-                          {p.id}/{m}
-                        </span>
-                      ))}
+                      {p.models.map((m) => {
+                        const ref = `${p.id}/${m}`;
+                        const modelAllowed = isLocalModelId(
+                          ref,
+                          trustedLocalProviders,
+                          untrustedLocalOverrides
+                        );
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleModelChipClick(p.id, ref)}
+                            title={
+                              modelAllowed
+                                ? "อนุญาตทำงาน Local ได้ — คลิกเพื่อปิดสิทธิ์เฉพาะโมเดลนี้"
+                                : "โหมด Cloud ปกติ — คลิกเพื่ออนุญาตให้โมเดลนี้ทำงาน Local ได้ (มี Pop-up ยืนยัน)"
+                            }
+                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9px] transition-colors disabled:opacity-40 ${
+                              modelAllowed
+                                ? "border-violet-500/60 bg-violet-950/60 font-semibold text-violet-200 hover:border-rose-500/50"
+                                : "border-slate-700/80 bg-slate-800/80 text-slate-300 hover:border-amber-500/60 hover:text-amber-200"
+                            }`}
+                          >
+                            <span>{modelAllowed ? "🔒" : "☁️"}</span>
+                            <span>{ref}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">

@@ -421,6 +421,17 @@ function Get-TrustedLocalProviders {
                     }
                 }
             }
+            if ($orbitProvJson -and $orbitProvJson.trust_overrides) {
+                foreach ($prop in $orbitProvJson.trust_overrides.PSObject.Properties) {
+                    $ovId = ([string]$prop.Name).Trim().ToLower()
+                    if (-not $ovId) { continue }
+                    if ([bool]$prop.Value) {
+                        if ($trusted -notcontains $ovId) { $trusted += $ovId }
+                    } else {
+                        $trusted = @($trusted | Where-Object { $_ -ne $ovId })
+                    }
+                }
+            }
         } catch {
             # Keep built-in local providers list when orbit-providers.json is unreadable
         }
@@ -430,10 +441,30 @@ function Get-TrustedLocalProviders {
 
 function Test-IsTrustedLocalModel([string]$ModelId) {
     if ([string]::IsNullOrWhiteSpace($ModelId)) { return $false }
-    $slashIdx = $ModelId.IndexOf('/')
+    $cleanModel = $ModelId.Trim().ToLower()
+    $slashIdx = $cleanModel.IndexOf('/')
     if ($slashIdx -le 0) { return $false }
-    $prov = $ModelId.Substring(0, $slashIdx).Trim().ToLower()
+    $prov = $cleanModel.Substring(0, $slashIdx).Trim()
     if (-not $prov) { return $false }
+
+    # 1. Exact per-model trust_overrides always beat provider-level defaults
+    $orbitProvFile = if ($env:AGENT_HUD_PROVIDERS_FILE) { $env:AGENT_HUD_PROVIDERS_FILE } else { Join-Path $HOME '.gemini\orbit-providers.json' }
+    if (Test-Path -LiteralPath $orbitProvFile) {
+        try {
+            $orbitProvJson = Get-Content -LiteralPath $orbitProvFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($orbitProvJson -and $orbitProvJson.model_trust_overrides) {
+                foreach ($mProp in $orbitProvJson.model_trust_overrides.PSObject.Properties) {
+                    if (([string]$mProp.Name).Trim().ToLower() -eq $cleanModel) {
+                        return [bool]$mProp.Value
+                    }
+                }
+            }
+        } catch {
+            # Fall back to provider-level check below
+        }
+    }
+
+    # 2. Fall back to provider-level trust list
     $trustedList = Get-TrustedLocalProviders
     return ($trustedList -contains $prov)
 }
