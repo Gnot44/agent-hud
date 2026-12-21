@@ -24,6 +24,22 @@
     "reason": "Dynamic .NET assembly loading violates Global EDR Rule 1"
   },
   {
+    "id": "EDR-03B",
+    "title": "Dynamic Assembly LoadFrom",
+    "severity": "high",
+    "category": "watchguard-edr",
+    "pattern_b64": "TG9hZEZyb20=",
+    "reason": "Dynamic .NET assembly loading violates Global EDR Rule 1"
+  },
+  {
+    "id": "EDR-03C",
+    "title": "Reflection Assembly Access",
+    "severity": "high",
+    "category": "watchguard-edr",
+    "pattern_b64": "UmVmbGVjdGlvblwuQXNzZW1ibHk=",
+    "reason": ".NET Reflection.Assembly triggers WatchGuard WES 360 block"
+  },
+  {
     "id": "EDR-04",
     "title": "Encoded PowerShell Command",
     "severity": "high",

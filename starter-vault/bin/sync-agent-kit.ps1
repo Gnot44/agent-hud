@@ -446,6 +446,112 @@ foreach ($s in $sharedSkills) {
 }
 Write-Host ('Skills: custom=' + $customSkills.Count + ' shared=' + $sharedSkills.Count + ' mirrored to 4 roots each')
 
+# ---- 6b) Sync: Unified WatchGuard EDR Pre-Execution Guard (OpenCode + Antigravity + Claude Code) ----
+$vaultOcPlugins = Join-Path $vaultBinRoot 'opencode-plugins'
+if (Test-Path -LiteralPath $vaultOcPlugins) {
+    $ocPluginDst = Join-Path $root '.config\opencode\plugins'
+    if (-not (Test-Path -LiteralPath $ocPluginDst)) { New-Item -ItemType Directory -Path $ocPluginDst -Force | Out-Null }
+    $ocCopied = 0
+    foreach ($pf in @(Get-ChildItem -LiteralPath $vaultOcPlugins -Filter '*.js' -File)) {
+        Copy-Item -LiteralPath $pf.FullName -Destination (Join-Path $ocPluginDst $pf.Name) -Force
+        $ocCopied++
+    }
+    Write-Host ("OpenCode plugins: $ocCopied plugin(s) synced to $ocPluginDst")
+    $ocReloadCli = Join-Path $env:LOCALAPPDATA 'Programs\ai.opencode.desktop\resources\opencode-cli.exe'
+    if (Test-Path -LiteralPath $ocReloadCli) {
+        try { $null = & $ocReloadCli reload 2>$null } catch { }
+    }
+
+    $masterGuardJs = Join-Path $vaultOcPlugins 'watchguard-edr-guard.js'
+    if (Test-Path -LiteralPath $masterGuardJs) {
+        # 1) Antigravity global PreToolUse hook (~/.gemini/config/hooks.json + ./hooks/watchguard-edr-guard.mjs)
+        $agyHooksDir = Join-Path $root '.gemini\config\hooks'
+        if (-not (Test-Path -LiteralPath $agyHooksDir)) { New-Item -ItemType Directory -Path $agyHooksDir -Force | Out-Null }
+        Copy-Item -LiteralPath $masterGuardJs -Destination (Join-Path $agyHooksDir 'watchguard-edr-guard.mjs') -Force
+        $agyHooksJsonPath = Join-Path $root '.gemini\config\hooks.json'
+        $agyHooksObj = [ordered]@{}
+        if (Test-Path -LiteralPath $agyHooksJsonPath) {
+            try {
+                $existingAgy = Get-Content -LiteralPath $agyHooksJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($existingAgy) {
+                    foreach ($prop in $existingAgy.PSObject.Properties) {
+                        $agyHooksObj[$prop.Name] = $prop.Value
+                    }
+                }
+            } catch { }
+        }
+        $agyHooksObj['watchguard-edr-guard'] = [ordered]@{
+            PreToolUse = @(
+                [ordered]@{
+                    matcher = 'run_command'
+                    hooks   = @(
+                        [ordered]@{
+                            type    = 'command'
+                            command = 'node ./hooks/watchguard-edr-guard.mjs --agy-pre-tool-hook'
+                            timeout = 5
+                        }
+                    )
+                }
+            )
+        }
+        $agyJsonText = $agyHooksObj | ConvertTo-Json -Depth 10
+        [System.IO.File]::WriteAllText($agyHooksJsonPath, $agyJsonText, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host ("Antigravity hook: watchguard-edr-guard registered in $agyHooksJsonPath")
+
+        # 2) Claude Code global PreToolUse hook (~/.claude/settings.json + ~/.claude/hooks/watchguard-edr-guard.mjs)
+        $claudeDir = Join-Path $root '.claude'
+        if (Test-Path -LiteralPath $claudeDir) {
+            $claudeHooksDir = Join-Path $claudeDir 'hooks'
+            if (-not (Test-Path -LiteralPath $claudeHooksDir)) { New-Item -ItemType Directory -Path $claudeHooksDir -Force | Out-Null }
+            $claudeGuardPath = Join-Path $claudeHooksDir 'watchguard-edr-guard.mjs'
+            Copy-Item -LiteralPath $masterGuardJs -Destination $claudeGuardPath -Force
+            $claudeSettingsPath = Join-Path $claudeDir 'settings.json'
+            $claudeObj = [ordered]@{}
+            if (Test-Path -LiteralPath $claudeSettingsPath) {
+                try {
+                    $existingClaude = Get-Content -LiteralPath $claudeSettingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if ($existingClaude) {
+                        foreach ($prop in $existingClaude.PSObject.Properties) {
+                            $claudeObj[$prop.Name] = $prop.Value
+                        }
+                    }
+                } catch { }
+            }
+            $claudeCmd = 'node "' + ($claudeGuardPath -replace '\\', '/') + '" --claude-pre-tool-hook'
+            $claudeHooksMap = [ordered]@{}
+            if ($claudeObj.Contains('hooks') -and $claudeObj['hooks']) {
+                foreach ($hp in $claudeObj['hooks'].PSObject.Properties) {
+                    $claudeHooksMap[$hp.Name] = $hp.Value
+                }
+            }
+            $otherPreHooks = @()
+            if ($claudeHooksMap.Contains('PreToolUse') -and $claudeHooksMap['PreToolUse']) {
+                foreach ($entry in @($claudeHooksMap['PreToolUse'])) {
+                    $entryJson = ($entry | ConvertTo-Json -Compress -Depth 6)
+                    if ($entryJson -notmatch 'watchguard-edr-guard') {
+                        $otherPreHooks += $entry
+                    }
+                }
+            }
+            $otherPreHooks += [ordered]@{
+                matcher = 'Bash'
+                hooks   = @(
+                    [ordered]@{
+                        type    = 'command'
+                        command = $claudeCmd
+                        timeout = 5
+                    }
+                )
+            }
+            $claudeHooksMap['PreToolUse'] = $otherPreHooks
+            $claudeObj['hooks'] = $claudeHooksMap
+            $claudeJsonText = $claudeObj | ConvertTo-Json -Depth 10
+            [System.IO.File]::WriteAllText($claudeSettingsPath, $claudeJsonText, (New-Object System.Text.UTF8Encoding($false)))
+            Write-Host ("Claude Code hook: watchguard-edr-guard registered in $claudeSettingsPath")
+        }
+    }
+}
+
 # ---- 7) Refresh tracked list & write .sync-manifest.json -------------------
 $trackedAfter = @()
 $trackedAfter += [pscustomobject]@{ Tgt = $geminiRules }

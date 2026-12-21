@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { GET as botsGet, POST as botsPost } from '@/app/api/bots/route';
 import { POST as memoryPost } from '@/app/api/memory/route';
 import { PRESET_BOTS, inferBotTeam, scanForInjection } from '@/lib/bots';
-import { buildCrossTeamHandoffBrief, isRedactedOrPrivateText } from '@/lib/handoff-brief';
+import { buildCrossTeamHandoffBrief, isRedactedOrPrivateText, parseTaskHandoffContext } from '@/lib/handoff-brief';
 
 let baseDir: string;
 let botsRoot: string;
@@ -186,5 +186,97 @@ describe('Phase D — Cross-Team Handoff Brief', () => {
     expect(isRedactedOrPrivateText('metadata-only capture')).toBe(true);
     expect(isRedactedOrPrivateText('normal project name')).toBe(false);
     expect(isRedactedOrPrivateText(null)).toBe(false);
+  });
+});
+
+describe('Phase D — parseTaskHandoffContext (1-Click Work Order Handoff)', () => {
+  it('splits [fleet-pm] tagged titles and uses the AIVA CHIEF summary for empty payloads', () => {
+    const ctx = parseTaskHandoffContext({
+      title: '[fleet-pm] Editing Files',
+      executor: 'aiva_chief',
+      command_payload: '',
+      bot_id: null,
+    });
+    expect(ctx.projectName).toBe('fleet-pm');
+    expect(ctx.featureTitle).toBe('Editing Files');
+    expect(ctx.isPrivate).toBe(false);
+    expect(ctx.workingDirHint).toBeNull();
+    expect(ctx.technicalSummary).toBe(
+      'งานวางแผน/เอกสารจาก AIVA CHIEF เสร็จสมบูรณ์ (ตรวจสอบไฟล์ล่าสุดในโฟลเดอร์โปรเจกต์)'
+    );
+  });
+
+  it('maps the [opencode] placeholder tag to a null project name', () => {
+    const ctx = parseTaskHandoffContext({
+      title: '[opencode] Scanning Inbox',
+      executor: 'aiva_chief',
+      command_payload: '',
+    });
+    expect(ctx.projectName).toBeNull();
+    expect(ctx.featureTitle).toBe('Scanning Inbox');
+  });
+
+  it('extracts -WorkingDirectory from CLI payloads and derives projectName from the last path segment', () => {
+    const ctx = parseTaskHandoffContext({
+      title: 'Refactor dispatch runner',
+      executor: 'aiva',
+      command_payload:
+        '& "$HOME/.gemini/bin/invoke-aiva.ps1" -WorkingDirectory "D:\\Pro-manage\\fleet-pm" -Role Builder',
+      bot_id: null,
+    });
+    expect(ctx.workingDirHint).toBe('D:\\Pro-manage\\fleet-pm');
+    expect(ctx.projectName).toBe('fleet-pm');
+    expect(ctx.featureTitle).toBe('Refactor dispatch runner');
+    expect(ctx.technicalSummary).toContain('-WorkingDirectory');
+    expect(ctx.technicalSummary.length).toBeLessThanOrEqual(180);
+  });
+
+  it('still extracts the working-dir hint for tagged titles (quoted and bare forms)', () => {
+    const ctx = parseTaskHandoffContext({
+      title: '[fleet-pm] Editing Files',
+      executor: 'aiva',
+      command_payload: "-WorkingDirectory 'D:\\Pro-manage\\agent-hud' -Role Builder",
+    });
+    expect(ctx.workingDirHint).toBe('D:\\Pro-manage\\agent-hud');
+    expect(ctx.projectName).toBe('fleet-pm'); // tag wins over path segment
+
+    const bare = parseTaskHandoffContext({
+      title: 'Deploy docs',
+      executor: 'aiva',
+      command_payload: 'invoke-aiva.ps1 -WorkingDirectory D:\\Pro-manage\\fleet-pm',
+    });
+    expect(bare.workingDirHint).toBe('D:\\Pro-manage\\fleet-pm');
+    expect(bare.projectName).toBe('fleet-pm');
+  });
+
+  it('blocks privacy: [office-ops] titles and [REDACTED payloads never leak content', () => {
+    const ctx = parseTaskHandoffContext({
+      title: '[office-ops] Inbox triage',
+      executor: 'aiva_chief',
+      command_payload: '',
+    });
+    expect(ctx.isPrivate).toBe(true);
+    expect(ctx.technicalSummary).toBe('');
+
+    const ctx2 = parseTaskHandoffContext({
+      title: 'Handle confidential mail',
+      executor: 'aiva',
+      command_payload: '[REDACTED by privacy engine] secret payload',
+    });
+    expect(ctx2.isPrivate).toBe(true);
+    expect(ctx2.technicalSummary).toBe('');
+    expect(ctx2.workingDirHint).toBeNull();
+
+    // The redacted context must never produce a leaking brief either
+    const brief = buildCrossTeamHandoffBrief({
+      sourceLabel: 'AIVA CHIEF',
+      targetBotSlug: 'marketing-strategist',
+      projectName: ctx.projectName,
+      featureTitle: ctx.featureTitle,
+      technicalSummary: ctx.technicalSummary,
+      isPrivate: ctx.isPrivate,
+    });
+    expect(brief).toContain('Metadata-Only');
+    expect(brief).not.toContain('Inbox triage');
   });
 });

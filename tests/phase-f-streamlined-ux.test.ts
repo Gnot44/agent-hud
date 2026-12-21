@@ -19,6 +19,7 @@ import { buildCrossTeamHandoffBrief } from "@/lib/handoff-brief";
 import {
   deriveActiveWorkers,
   deriveCoreRigActivity,
+  deriveMissionSummary,
   deriveWorkshopState,
   humanizeWorkerActivity,
 } from "@/lib/workshop-state";
@@ -552,5 +553,62 @@ describe("Phase F — Universal cross-team handoff (any department chain)", () =
     expect(dualRigs.agWorking).toBe(true);
     expect(dualRigs.chiefWorking).toBe(true);
     expect(dualRigs.chiefDual).toBe(true);
+  });
+
+  it("keeps AIVA Builder idle on standby and flies handoff directly from command when dispatching a Marketing bot", () => {
+    const snap = baseSnapshot();
+    // Simulate legacy/direct-api heartbeat marking aiva as working while ONLY a marketing bot runs
+    snap.heartbeats.aiva.status = "working";
+    snap.tasks.push(
+      task({
+        id: "mkt-1",
+        bot_id: "marketing-strategist",
+        executor: "aiva",
+        status: "running",
+        title: "Dispatch task to Marketing Strategist bot",
+      })
+    );
+    snap.telemetry.push({
+      id: 10,
+      task_id: "mkt-1",
+      source_agent: "antigravity",
+      target_agent: "aiva",
+      event_type: "handoff",
+      speech_summary: "Dispatch task to Marketing Strategist bot",
+      raw_payload: { bot_id: "marketing-strategist" },
+      created_at: snap.serverTime,
+    });
+
+    const state = deriveWorkshopState(snap);
+    const rigs = deriveCoreRigActivity(state);
+    expect(state.aivaActive).toBe(false);
+    expect(state.handoffActive).toBe(false);
+    expect(rigs.builderWorking).toBe(false);
+    expect(state.rosterBots.find((b) => b.slug === "marketing-strategist")?.status).toBe(
+      "working"
+    );
+    expect(state.crossTeamDelivery).toMatchObject({
+      active: true,
+      fromTeam: "command",
+      toTeam: "marketing",
+      targetSlug: "marketing-strategist",
+    });
+
+    const mission = deriveMissionSummary(snap, state);
+    expect(mission.overallStatus).toBe("in_progress");
+    expect(mission.activeActors.some((a) => a.agent === "aiva")).toBe(false);
+
+    // Adding a real core Builder task (no bot_id) concurrently DOES wake up Builder
+    snap.tasks.push(
+      task({
+        id: "core-builder-1",
+        executor: "aiva",
+        status: "running",
+        title: "Build backend API",
+      })
+    );
+    const bothState = deriveWorkshopState(snap);
+    expect(bothState.aivaActive).toBe(true);
+    expect(deriveCoreRigActivity(bothState).builderWorking).toBe(true);
   });
 });

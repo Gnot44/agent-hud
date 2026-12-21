@@ -8,6 +8,69 @@ export function isRedactedOrPrivateText(text?: string | null): boolean {
   return Boolean(text && /\[office-ops\]|\[REDACTED|\bmetadata[ -]only\b|\boffice-ops\b/i.test(text));
 }
 
+/** Pulls -WorkingDirectory (double/single-quoted or bare token) out of a task payload. */
+const WORKING_DIR_RE = /-WorkingDirectory\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i;
+
+/**
+ * 1-Click Cross-Team Handoff: parses a Work Order row into handoff context.
+ * `[project] feature` titles split cleanly; untagged CLI tasks derive the project
+ * from the -WorkingDirectory argument. Private/redacted sources never leak content.
+ */
+export function parseTaskHandoffContext(task: {
+  title: string;
+  executor: string;
+  command_payload?: string | null;
+  bot_id?: string | null;
+}): {
+  projectName: string | null;
+  featureTitle: string;
+  technicalSummary: string;
+  workingDirHint: string | null;
+  isPrivate: boolean;
+} {
+  const isPrivate =
+    isRedactedOrPrivateText(task.title) || isRedactedOrPrivateText(task.command_payload);
+
+  let projectName: string | null = null;
+  let featureTitle: string;
+
+  const tagged = task.title.match(/^\s*\[([^\]]+)\]\s*([\s\S]*)$/);
+  if (tagged) {
+    projectName = tagged[1].trim().toLowerCase() === "opencode" ? null : tagged[1].trim();
+    featureTitle = tagged[2].trim() || task.title.trim();
+  } else {
+    featureTitle = task.title.trim() || "(ไม่มีชื่อฟีเจอร์)";
+  }
+
+  // Working-dir hint is extracted even for tagged titles (gated on privacy only).
+  let workingDirHint: string | null = null;
+  const payload = task.command_payload ?? "";
+  if (!isPrivate && payload.trim()) {
+    const m = payload.match(WORKING_DIR_RE);
+    const rawDir = m ? (m[1] || m[2] || m[3] || "").trim() : "";
+    if (rawDir) {
+      workingDirHint = rawDir;
+      if (!tagged) {
+        projectName = rawDir.split(/[\\/]+/).filter(Boolean).pop() ?? null;
+      }
+    }
+  }
+
+  let technicalSummary: string;
+  if (isPrivate) {
+    technicalSummary = "";
+  } else if (payload.trim()) {
+    technicalSummary = payload.replace(/\s+/g, " ").trim().slice(0, 180);
+  } else if (task.executor === "aiva_chief") {
+    technicalSummary =
+      "งานวางแผน/เอกสารจาก AIVA CHIEF เสร็จสมบูรณ์ (ตรวจสอบไฟล์ล่าสุดในโฟลเดอร์โปรเจกต์)";
+  } else {
+    technicalSummary = featureTitle;
+  }
+
+  return { projectName, featureTitle, technicalSummary, workingDirHint, isPrivate };
+}
+
 /** Phase F: infers the target department from the bot slug when not given explicitly. */
 export function inferHandoffTargetTeam(slug: string): string {
   const s = slug.toLowerCase();

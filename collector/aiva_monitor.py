@@ -1436,28 +1436,33 @@ def update_heartbeats(
         except Exception:
             existing_fallback = None
 
+    # Named custom bots (bot_id set) render on their own department Chibi avatar —
+    # only non-bot core tasks should flip core Builder/QA/Critic heartbeats to working.
     aiva_running = conn.execute(
-        "SELECT id FROM agent_tasks WHERE executor = 'aiva' AND status = 'running' LIMIT 1"
+        "SELECT id FROM agent_tasks WHERE executor = 'aiva' AND (bot_id IS NULL OR bot_id = '') AND status = 'running' LIMIT 1"
     ).fetchone()
     aiva_awaiting = conn.execute(
-        "SELECT id FROM agent_tasks WHERE executor = 'aiva' AND status = 'awaiting_approval' LIMIT 1"
+        "SELECT id FROM agent_tasks WHERE executor = 'aiva' AND (bot_id IS NULL OR bot_id = '') AND status = 'awaiting_approval' LIMIT 1"
     ).fetchone()
     qa_running = conn.execute(
-        "SELECT id FROM agent_tasks WHERE executor = 'aiva_qa' AND status = 'running' LIMIT 1"
+        "SELECT id FROM agent_tasks WHERE executor = 'aiva_qa' AND (bot_id IS NULL OR bot_id = '') AND status = 'running' LIMIT 1"
     ).fetchone()
     qa_awaiting = conn.execute(
-        "SELECT id FROM agent_tasks WHERE executor = 'aiva_qa' AND status = 'awaiting_approval' LIMIT 1"
+        "SELECT id FROM agent_tasks WHERE executor = 'aiva_qa' AND (bot_id IS NULL OR bot_id = '') AND status = 'awaiting_approval' LIMIT 1"
     ).fetchone()
     chief_running = conn.execute(
         "SELECT id FROM agent_tasks WHERE executor = 'aiva_chief' AND status = 'running' LIMIT 1"
     ).fetchone()
     critic_running = conn.execute(
-        "SELECT id FROM agent_tasks WHERE executor = 'aiva_critic' AND status = 'running' LIMIT 1"
+        "SELECT id FROM agent_tasks WHERE executor = 'aiva_critic' AND (bot_id IS NULL OR bot_id = '') AND status = 'running' LIMIT 1"
     ).fetchone()
     critic_awaiting = conn.execute(
-        "SELECT id FROM agent_tasks WHERE executor = 'aiva_critic' AND status = 'awaiting_approval' LIMIT 1"
+        "SELECT id FROM agent_tasks WHERE executor = 'aiva_critic' AND (bot_id IS NULL OR bot_id = '') AND status = 'awaiting_approval' LIMIT 1"
     ).fetchone()
-    # Any AIVA role (incl. Desktop Chief) actively working proves the shared LLM server is reachable
+    any_bot_active = conn.execute(
+        "SELECT id FROM agent_tasks WHERE bot_id IS NOT NULL AND bot_id != '' AND status IN ('running', 'awaiting_approval') LIMIT 1"
+    ).fetchone()
+    # Any AIVA role (incl. Desktop Chief or custom bot) actively working proves the shared LLM server is reachable
     effective_server_reachable = bool(
         aiva_server_reachable
         or aiva_running
@@ -1467,6 +1472,7 @@ def update_heartbeats(
         or critic_running
         or critic_awaiting
         or chief_running
+        or any_bot_active
     )
     if aiva_awaiting:
         aiva_status = "awaiting_approval"

@@ -1344,6 +1344,44 @@ class TestPrivacyChokePoint(unittest.TestCase):
             self.assertTrue(ok)
             self.assertIn("powershell.exe", msg)
 
+    def test_custom_bot_task_keeps_core_aiva_builder_heartbeat_idle(self):
+        # Running ONLY a named custom bot (e.g. marketing-strategist) must NOT
+        # wake up core AIVA Builder's heartbeat, yet still proves server reachability.
+        self.conn.execute(
+            "INSERT INTO agent_tasks (id, title, executor, tool_category, command_payload, status, risk_level, bot_id, started_at) "
+            "VALUES ('mkt-1', 'อัปเดตบริบทการตลาด', 'aiva', 'script', '', 'running', 'low', 'marketing-strategist', '2026-12-18T05:00:00Z')"
+        )
+        self.conn.commit()
+        update_heartbeats(
+            self.conn,
+            alerts_count=0,
+            conv_id="conv-bot",
+            aiva_pids_override=[],
+            aiva_server_reachable=False,
+        )
+        row = self.conn.execute(
+            "SELECT status, current_task_id FROM agent_heartbeats WHERE agent_name = 'aiva'"
+        ).fetchone()
+        self.assertEqual(row, ("idle", None))
+
+        # Adding a non-bot core Builder task DOES flip core AIVA Builder to working.
+        self.conn.execute(
+            "INSERT INTO agent_tasks (id, title, executor, tool_category, command_payload, status, risk_level, bot_id, started_at) "
+            "VALUES ('core-1', 'แก้โค้ดระบบ', 'aiva', 'script', '', 'running', 'low', NULL, '2026-12-18T05:01:00Z')"
+        )
+        self.conn.commit()
+        update_heartbeats(
+            self.conn,
+            alerts_count=0,
+            conv_id="conv-bot",
+            aiva_pids_override=[],
+            aiva_server_reachable=True,
+        )
+        row2 = self.conn.execute(
+            "SELECT status, current_task_id FROM agent_heartbeats WHERE agent_name = 'aiva'"
+        ).fetchone()
+        self.assertEqual(row2, ("working", "core-1"))
+
 
 if __name__ == "__main__":
     unittest.main()

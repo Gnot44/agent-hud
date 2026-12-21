@@ -162,6 +162,34 @@ class OpenCodePollerTest(unittest.TestCase):
         self.assertEqual(snap["chief_status"], "idle")
         self.assert_zero_secret_bytes()
 
+    # 2b — Completion telemetry surfaces finished OpenCode Desktop sessions
+    def test_chief_session_close_emits_completion_telemetry(self):
+        add_session(self.oc, "ses-done", title="triage", directory="D:/Pro-manage/office-ops")
+        add_tool_message(self.oc, "ses-done", 1, command="node outlook-inbox.mjs --list")
+        snap = self.poller.poll(now_ms=NOW_MS)
+        task_id = snap["chief_task_id"]
+
+        self.oc.execute(
+            "UPDATE session_v2 SET time_idle = ?, idle_outcome = 'succeeded' WHERE id = 'ses-done'",
+            (NOW_MS + 5000,),
+        )
+        self.oc.commit()
+        self.poller.poll(now_ms=NOW_MS + 6000)
+
+        self.assertEqual(self._task(task_id)[5], "completed")
+        rows = self.hud_conn.execute(
+            "SELECT event_type, speech_summary, raw_payload FROM agent_telemetry "
+            "WHERE task_id = ? ORDER BY id",
+            (task_id,),
+        ).fetchall()
+        completions = [r for r in rows if r[0] == "dialogue"]
+        self.assertEqual(len(completions), 1, "exactly one completion telemetry row")
+        raw = json.loads(completions[0][2])
+        self.assertEqual(raw["exit_code"], 0)
+        self.assertTrue(raw["is_private"], "office-ops completion stays Metadata-Only")
+        self.assertEqual(raw["session_source"], "opencode_desktop")
+        self.assert_zero_secret_bytes()
+
     # 3 — Non-private dev project
     def test_dev_project_tracks_activity_without_redaction(self):
         add_session(self.oc, "ses-dev", title=None, directory="D:/Pro-manage/fleet-pm")

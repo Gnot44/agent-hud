@@ -33,7 +33,25 @@ export interface DispatchPrefill {
   target?: string;
   prompt?: string;
   nonce: number;
+  projectName?: string | null;
+  workingDir?: string | null;
+  sourceLabel?: string;
+  featureTitle?: string;
+  technicalSummary?: string | null;
+  isPrivate?: boolean;
 }
+
+type PrefillDetail = Omit<DispatchPrefill, "nonce">;
+
+/** Core role slugs — a handoff keeps the user's non-core custom bot selection. */
+const CORE_DISPATCH_TARGETS = new Set([
+  "builder",
+  "qa",
+  "critic",
+  "aiva",
+  "aiva_qa",
+  "aiva_critic",
+]);
 
 interface SplitTerminalProps {
   telemetry: AgentTelemetry[];
@@ -384,22 +402,77 @@ export function SplitTerminal({
   }, [loadBots, loadModelCapabilities, loadWorkspacesAndPolicies]);
 
   const applyPrefill = useCallback(
-    (target?: string, prompt?: string) => {
-      const t = target?.trim() || preferredMarketingBot;
-      setBotChips((prev) => (prev.includes(t) ? prev : [...prev, t]));
-      setDispatchTarget(t);
-      setDispatchInput(prompt ?? "");
+    (detail: PrefillDetail) => {
+      const isHandoff = Boolean(detail.sourceLabel);
+      // Smart target: a handoff keeps the user's non-core custom bot selection
+      // (e.g. @content-copywriter); otherwise use the requested/preferred bot.
+      let effectiveTarget = detail.target?.trim() || preferredMarketingBot;
+      if (isHandoff && dispatchTarget && !CORE_DISPATCH_TARGETS.has(dispatchTarget)) {
+        effectiveTarget = dispatchTarget;
+      }
+
+      // Workspace auto-select: match the -WorkingDirectory hint first (normalized
+      // slashes, case-insensitive), then fall back to the project name.
+      let matchedWs: WorkspaceEntry | null = null;
+      if (detail.workingDir || detail.projectName) {
+        const norm = (s: string) => s.trim().replace(/[\\/]+/g, "/").toLowerCase();
+        matchedWs =
+          (detail.workingDir
+            ? workspaces.find((w) => norm(w.path) === norm(detail.workingDir!))
+            : undefined) ??
+          (detail.projectName
+            ? workspaces.find((w) => w.name.toLowerCase() === detail.projectName!.toLowerCase())
+            : undefined) ??
+          null;
+      }
+      const isPrivateHandoff = detail.isPrivate === true;
+      // Privacy defense-in-depth: private handoffs and metadata-only workspaces
+      // never auto-populate a workspace path (regardless of target model locality).
+      if (matchedWs && !isPrivateHandoff && !matchedWs.metadataOnly) {
+        setCustomPathMode(false);
+        updateWorkingDir(matchedWs.path);
+      }
+
+      // Prompt: rebuild the brief for the effective target; private sources and
+      // metadata-only workspaces are forced to the Metadata-Only redacted brief.
+      let prompt = detail.prompt ?? "";
+      if (isHandoff) {
+        prompt = detail.featureTitle
+          ? buildCrossTeamHandoffBrief({
+              sourceLabel: detail.sourceLabel ?? "AGENT",
+              targetBotSlug: effectiveTarget,
+              projectName: detail.projectName,
+              featureTitle: detail.featureTitle,
+              technicalSummary: detail.technicalSummary,
+              isPrivate: detail.isPrivate,
+            })
+          : prompt.replace(/^@[\w-]+/, `@${effectiveTarget}`);
+      }
+      if (isPrivateHandoff || matchedWs?.metadataOnly === true) {
+        prompt = buildCrossTeamHandoffBrief({
+          sourceLabel: detail.sourceLabel ?? "AGENT",
+          targetBotSlug: effectiveTarget,
+          featureTitle: "",
+          isPrivate: true,
+        });
+      }
+
+      setBotChips((prev) =>
+        prev.includes(effectiveTarget) ? prev : [...prev, effectiveTarget]
+      );
+      setDispatchTarget(effectiveTarget);
+      setDispatchInput(prompt);
       setDispatchStatus("✓ เตรียมใบส่งมอบงานข้ามทีมแล้ว — ตรวจสอบก่อนกด Send");
       inputRef.current?.focus();
     },
-    [preferredMarketingBot]
+    [preferredMarketingBot, dispatchTarget, workspaces]
   );
 
   // Cross-team handoff prefill from anywhere in the HUD (e.g. ChangesUndoPanel)
   useEffect(() => {
     const onPrefill = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ target?: string; prompt?: string }>).detail;
-      applyPrefill(detail?.target, detail?.prompt);
+      const detail = (ev as CustomEvent<PrefillDetail>).detail;
+      applyPrefill(detail ?? {});
     };
     window.addEventListener("agent-hud:prefill-dispatch", onPrefill);
     return () => window.removeEventListener("agent-hud:prefill-dispatch", onPrefill);
@@ -409,7 +482,7 @@ export function SplitTerminal({
   // this component remounts after a view-mode switch (zero lost handoff events).
   useEffect(() => {
     if (!prefill) return;
-    applyPrefill(prefill.target, prefill.prompt);
+    applyPrefill(prefill);
     onConsumePrefill?.();
   }, [prefill, applyPrefill, onConsumePrefill]);
 
@@ -523,10 +596,11 @@ export function SplitTerminal({
       if (executorSlug && dispatchTarget === executorSlug) {
         target = preferredMarketingBot;
       }
+      const projectName = typeof raw.project_name === "string" ? raw.project_name : null;
       const brief = buildCrossTeamHandoffBrief({
         sourceLabel: roleLabelOf(item.source_agent),
         targetBotSlug: target,
-        projectName: typeof raw.project_name === "string" ? raw.project_name : null,
+        projectName,
         featureTitle: item.speech_summary || item.event_type,
         technicalSummary:
           !isPrivateTel && typeof raw.stdout === "string"
@@ -534,13 +608,24 @@ export function SplitTerminal({
             : item.speech_summary,
         isPrivate: isPrivateTel,
       });
+      // Auto-select the project folder when the telemetry project matches a
+      // registered workspace (never for private or metadata-only workspaces).
+      if (projectName && !isPrivateTel) {
+        const matchedWs = workspaces.find(
+          (w) => w.name.toLowerCase() === projectName.toLowerCase()
+        );
+        if (matchedWs && !matchedWs.metadataOnly) {
+          setCustomPathMode(false);
+          updateWorkingDir(matchedWs.path);
+        }
+      }
       setBotChips((prev) => (prev.includes(target) ? prev : [...prev, target]));
       setDispatchTarget(target);
       setDispatchInput(brief);
       setDispatchStatus("✓ เตรียมใบส่งมอบงานข้ามทีมแล้ว — ตรวจสอบก่อนกด Send");
       inputRef.current?.focus();
     },
-    [dispatchTarget, preferredMarketingBot]
+    [dispatchTarget, preferredMarketingBot, workspaces]
   );
 
   const rows = useMemo(() => {

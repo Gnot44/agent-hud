@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
+  CornerUpRight,
   Eye,
   EyeOff,
   FileCode2,
@@ -25,9 +26,12 @@ import {
   formatLocalTime,
   getProcessTagForTask,
   processTagClass,
+  resolveRosterTeamMeta,
   ROLE_BADGE_CLASS,
   ROLE_LABELS,
 } from "@/lib/workshop-state";
+import { fetchBotsCached } from "@/lib/bots-client-cache";
+import { buildCrossTeamHandoffBrief, parseTaskHandoffContext } from "@/lib/handoff-brief";
 import { ChangesUndoPanel } from "@/components/phase-a-panels";
 
 interface WaterfallTimelineProps {
@@ -102,6 +106,40 @@ export function WaterfallTimeline({ tasks, selectedAgent }: WaterfallTimelinePro
   const [hideNoise, setHideNoise] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [tab, setTab] = useState<TimelineTab>("orders");
+  const [preferredMarketingBot, setPreferredMarketingBot] = useState("marketing-strategist");
+
+  // 1-Click Handoff: resolve the default cross-team target (same roster logic
+  // as ChangesUndoPanel — marketing-strategist when registered, else first marketing bot).
+  useEffect(() => {
+    let cancelled = false;
+    fetchBotsCached()
+      .then((data) => {
+        if (cancelled) return;
+        const list = Array.isArray(data.bots) ? data.bots : [];
+        const marketingSlugs: string[] = [];
+        for (const b of list) {
+          if (typeof b !== "object" || b === null) continue;
+          const obj = b as { slug?: string; team?: string; color?: string; hat?: string; skills?: unknown };
+          if (typeof obj.slug !== "string" || !obj.slug) continue;
+          const meta = resolveRosterTeamMeta({
+            slug: obj.slug,
+            team: typeof obj.team === "string" ? obj.team : undefined,
+            color: typeof obj.color === "string" ? obj.color : undefined,
+            hat: typeof obj.hat === "string" ? obj.hat : undefined,
+            skills: Array.isArray(obj.skills) ? (obj.skills as string[]) : undefined,
+          });
+          if (meta.team === "marketing") marketingSlugs.push(obj.slug);
+        }
+        const target = marketingSlugs.includes("marketing-strategist")
+          ? "marketing-strategist"
+          : (marketingSlugs[0] ?? "marketing-strategist");
+        setPreferredMarketingBot(target);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const { visible, hiddenCount } = useMemo(() => {
     const filtered = hideNoise
@@ -208,6 +246,35 @@ export function WaterfallTimeline({ tasks, selectedAgent }: WaterfallTimelinePro
             const isMetadataOnly =
               task.executor === "aiva_chief" && !task.command_payload;
             const ts = formatLocalTime(task.started_at);
+            // 1-Click Cross-Team Handoff: dispatch this completed work order to the
+            // @bot Quick Dispatch bar with the project folder auto-selected.
+            const fireHandoff = () => {
+              const ctx = parseTaskHandoffContext(task);
+              const sourceLabel = task.bot_id
+                ? `${ROLE_LABELS[task.executor]}/${task.bot_id}`
+                : ROLE_LABELS[task.executor];
+              window.dispatchEvent(
+                new CustomEvent("agent-hud:prefill-dispatch", {
+                  detail: {
+                    target: preferredMarketingBot,
+                    projectName: ctx.projectName,
+                    workingDir: ctx.workingDirHint,
+                    sourceLabel,
+                    featureTitle: ctx.featureTitle,
+                    technicalSummary: ctx.technicalSummary,
+                    isPrivate: ctx.isPrivate,
+                    prompt: buildCrossTeamHandoffBrief({
+                      sourceLabel,
+                      targetBotSlug: preferredMarketingBot,
+                      projectName: ctx.projectName,
+                      featureTitle: ctx.featureTitle,
+                      technicalSummary: ctx.technicalSummary,
+                      isPrivate: ctx.isPrivate,
+                    }),
+                  },
+                })
+              );
+            };
             return (
               <div
                 key={task.id}
@@ -294,6 +361,28 @@ export function WaterfallTimeline({ tasks, selectedAgent }: WaterfallTimelinePro
                         >
                           <RotateCcw className="h-2.5 w-2.5" />
                           ลองใหม่
+                        </span>
+                      )}
+                      {task.status === "completed" && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            fireHandoff();
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              fireHandoff();
+                            }
+                          }}
+                          title="ส่งต่อใบงานนี้ไปยังช่อง @bot Quick Dispatch ด้านล่าง พร้อมเลือกโฟลเดอร์โปรเจกต์อัตโนมัติ"
+                          className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-pink-500/40 bg-pink-950/50 px-1.5 py-0.2 text-[9px] font-bold text-pink-200 hover:bg-pink-900/50"
+                        >
+                          <CornerUpRight className="h-2.5 w-2.5" />
+                          ส่งต่อ
                         </span>
                       )}
                       {task.command_payload && (

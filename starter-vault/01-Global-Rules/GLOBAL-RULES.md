@@ -33,6 +33,11 @@ description: Global behavior rules shared by every AI agent and client.
   show evidence, not assertions.
 - Keep role boundaries clear when orchestrating multiple agents
   (PM / Builder / QA / Critic) — no overlapping ownership of the same files.
+- Delegate department work to a registered bot with
+  `invoke-aiva.ps1 -WorkingDirectory '<project>' -Bot <slug> -FreshSession
+  -TaskPromptFile '<project>\.aiva-prompt.md' -DeletePromptFile` — bot
+  definitions load from `06-Bots-Roster/<slug>/bot.md` (or `~/.gemini/bots/<slug>/bot.md`),
+  and external actions still require the Human Gate before execution.
 
 ## 4. Privacy & Confidential Airlock
 

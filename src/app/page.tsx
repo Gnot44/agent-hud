@@ -40,6 +40,12 @@ interface PendingPrefill {
   target?: string;
   prompt?: string;
   nonce: number;
+  projectName?: string | null;
+  workingDir?: string | null;
+  sourceLabel?: string;
+  featureTitle?: string;
+  technicalSummary?: string | null;
+  isPrivate?: boolean;
 }
 
 export default function AgentHudPage() {
@@ -80,11 +86,16 @@ export default function AgentHudPage() {
   // they survive SplitTerminal unmounting in 🏢 Team & Bots (zero lost events).
   useEffect(() => {
     const onPrefill = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ target?: string; prompt?: string }>)
-        .detail;
+      const detail = (ev as CustomEvent<Omit<PendingPrefill, "nonce">>).detail;
       setPendingPrefill({
         target: detail?.target,
         prompt: detail?.prompt,
+        projectName: detail?.projectName,
+        workingDir: detail?.workingDir,
+        sourceLabel: detail?.sourceLabel,
+        featureTitle: detail?.featureTitle,
+        technicalSummary: detail?.technicalSummary,
+        isPrivate: detail?.isPrivate,
         nonce: Date.now(),
       });
       setViewMode("monitor");

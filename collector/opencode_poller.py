@@ -287,6 +287,46 @@ class OpenCodePoller:
 
     # -- persistence ------------------------------------------------------------------------
 
+    def _emit_completion_telemetry(self, tracked: dict, status: str) -> None:
+        """Completion telemetry so the HUD Team Feed (💬 สรุปงาน & ส่งต่อ) surfaces finished
+        OpenCode Desktop sessions. Metadata-Only whitelist holds: only the whitelisted
+        exit_code (+ bot_id for non-private sessions) is re-added after sanitization."""
+        role = tracked["role"]
+        label = tracked.get("label") or "Dev Task"
+        exit_code = 0 if status == "completed" else 1
+        event_type = "dialogue" if status == "completed" else "error"
+        raw_input = {
+            "session_source": "opencode_desktop",
+            "activity_label": label,
+            "exit_code": exit_code,
+        }
+        if tracked.get("bot_id"):
+            raw_input["bot_id"] = tracked["bot_id"]
+        if tracked.get("project_name"):
+            raw_input["project_name"] = tracked["project_name"]
+        speech, raw, _priv = sanitize_telemetry_fields(
+            self.privacy_cfg,
+            speech_summary=f"{ROLE_DISPLAY[role]} • {label} ({'DONE' if exit_code == 0 else 'FAILED'})",
+            raw_payload=raw_input,
+            role_label=ROLE_DISPLAY[role],
+            directory=tracked.get("directory"),
+            activity_label=label,
+            session_source="opencode_desktop",
+            force_private=bool(tracked.get("private")),
+        )
+        raw["exit_code"] = exit_code
+        if not raw.get("is_private") and tracked.get("bot_id"):
+            raw["bot_id"] = tracked["bot_id"]
+        self.conn.execute(
+            "INSERT INTO agent_telemetry "
+            "(task_id, source_agent, target_agent, event_type, speech_summary, raw_payload, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                tracked["task_id"], role, "user", event_type, speech,
+                json.dumps(raw, ensure_ascii=False), utc_now_iso(),
+            ),
+        )
+
     def _close_session(self, session_id: str, session: Optional[dict], now_ms: int) -> None:
         tracked = self._tracked.pop(session_id, None)
         self._session_watermarks.pop(session_id, None)
@@ -300,6 +340,7 @@ class OpenCodePoller:
             "WHERE id = ? AND status = 'running'",
             (status, iso_from_epoch_ms(finished_ms), duration_ms, tracked["task_id"]),
         )
+        self._emit_completion_telemetry(tracked, status)
 
     def _track_session(
         self,
@@ -352,6 +393,7 @@ class OpenCodePoller:
                 "WHERE id = ? AND status = 'running'",
                 (iso_from_epoch_ms(busy_ts), prev_dur, tracked["task_id"]),
             )
+            self._emit_completion_telemetry(tracked, "completed")
             tracked = None
         cur = self.conn.execute(
             "INSERT OR IGNORE INTO agent_tasks "
@@ -390,6 +432,10 @@ class OpenCodePoller:
             "label": label,
             "latest": latest,
             "pending_question": pending_question,
+            "project_name": project_name,
+            "directory": directory,
+            "private": private,
+            "bot_id": bot_id,
         }
         return {
             "role": role,

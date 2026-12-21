@@ -343,18 +343,28 @@ export function deriveWorkshopState(
     }
   }
 
+  const hasRunningBotOn = (role: AgentName) =>
+    snapshot.tasks.some(
+      (t) => t.executor === role && Boolean(t.bot_id) && t.status === "running"
+    );
+  const hasRunningCoreTask = (role: AgentName) =>
+    snapshot.tasks.some(
+      (t) => t.executor === role && !t.bot_id && t.status === "running"
+    );
+  // Named custom bots (bot_id set) run on their own department Chibi avatar —
+  // never wake up core AIVA Builder/QA/Critic unless a non-bot core task is running.
   const agWorking =
     agHb.status === "working" ||
     snapshot.tasks.some((t) => t.executor === "antigravity" && t.status === "running");
   const aivaWorking =
-    aivaHb.status === "working" ||
-    snapshot.tasks.some((t) => t.executor === "aiva" && t.status === "running");
+    hasRunningCoreTask("aiva") ||
+    (aivaHb.status === "working" && !hasRunningBotOn("aiva"));
   const qaWorking =
-    qaHb.status === "working" ||
-    snapshot.tasks.some((t) => t.executor === "aiva_qa" && t.status === "running");
+    hasRunningCoreTask("aiva_qa") ||
+    (qaHb.status === "working" && !hasRunningBotOn("aiva_qa"));
   const criticWorking =
-    criticHb.status === "working" ||
-    snapshot.tasks.some((t) => t.executor === "aiva_critic" && t.status === "running");
+    hasRunningCoreTask("aiva_critic") ||
+    (criticHb.status === "working" && !hasRunningBotOn("aiva_critic"));
   const chiefWorking =
     chiefHb.status === "working" ||
     snapshot.tasks.some((t) => t.executor === "aiva_chief" && t.status === "running");
@@ -368,9 +378,18 @@ export function deriveWorkshopState(
     chiefAwaitingTask;
   const aivaChiefActive = chiefWorking || aivaChiefAwaitingInput;
 
+  const latestHandoffTask =
+    latestTel?.event_type === "handoff" && latestTel.task_id
+      ? snapshot.tasks.find((t) => t.id === latestTel.task_id) ?? null
+      : null;
+  const latestHandoffIsCustomBot =
+    latestTel?.event_type === "handoff" &&
+    Boolean(latestTel.raw_payload?.bot_id || latestHandoffTask?.bot_id);
+
   const handoffActive =
     !hasAlert &&
     latestTel?.event_type === "handoff" &&
+    !latestHandoffIsCustomBot &&
     (aivaWorking || qaWorking || criticWorking);
 
   // Critic only huddles with Antigravity at the Blueprint Table when no other AIVA unit is busy
