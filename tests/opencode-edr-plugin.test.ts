@@ -57,6 +57,10 @@ describe("Unified WatchGuard EDR Pre-Execution Guard (OpenCode + Antigravity + C
         cmd: `echo "<${"im" + "g"} src='x' />"`,
       },
       {
+        expectedId: "EDR-12",
+        cmd: "git -C d:\\repo add -A\ngit -C d:\\repo commit -m 'update'\ngit -C d:\\repo push origin HEAD",
+      },
+      {
         expectedId: "EDR-TEST",
         cmd: "echo __WATCHGUARD_EDR_GUARD_SELFTEST__",
       },

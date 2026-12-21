@@ -115,6 +115,10 @@ const RAW_TAG_ON_ARGV_RE = new RegExp(
 );
 
 const IEX_SHORT_RE = /(?:^|[|;&(\s])iex(?:\s+|\()/i;
+// WatchGuard WES 360 Behavioral IOA: blocks inline powershell.exe commands that stage & push repositories
+// (`git add` + `git push`, or multi-line `if ($LASTEXITCODE...) { throw ... }` around `git push`).
+const INLINE_GIT_PUSH_IOA_RE =
+  /(?:\bgit\b[^\r\n;|&]*\bpush\b[\s\S]*?(?:\$LASTEXITCODE|\bthrow\b|\bgit\b)|(?:\bgit\b[^\r\n]*\badd\b[\s\S]{0,400}\bgit\b[^\r\n]*\bpush\b))/i;
 const SELFTEST_CANARY = "__WATCHGUARD_EDR_GUARD_SELFTEST__";
 
 export function formatEdrBlockReason(hit) {
@@ -182,6 +186,15 @@ export function scanShellCommandForEdr(command) {
       title: "Raw HTML/SVG/Script Tag or Data-URI on Shell Command Line",
       guidance:
         "Do NOT pass raw HTML/SVG/script tags or data: URIs on a PowerShell command line (WatchGuard AMSI blocks powershell.exe). Write content using built-in write_file/edit_file tools instead.",
+    };
+  }
+
+  if (INLINE_GIT_PUSH_IOA_RE.test(command)) {
+    return {
+      id: "EDR-12",
+      title: "Inline PowerShell Multi-Step Git Stage & Push Exfiltration IOA",
+      guidance:
+        "WatchGuard WES 360 blocks powershell.exe when chaining inline git add/commit/push + error-throw scripts on the PowerShell command line (anti-exfiltration IOA). Ask the user to Commit & Push via IDE Source Control UI / Git Bash / cmd.exe (which invokes git.exe directly without powershell.exe).",
     };
   }
 
