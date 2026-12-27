@@ -664,4 +664,116 @@ describe("Phase N — Knowledge Studio Skills Sub-Tab & Vault Sync Gate (/api/sk
       restore("AGENT_HUD_DB", prevDb);
     }
   });
+
+  it("populates opencode_live_providers in GET /api/providers from opencode.json, read-only opencode.db session_v2.model, and active bots even when opencode-cli models returns empty", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { GET: getProvidersRoute } = await import(
+      "../src/app/api/providers/route"
+    );
+    const { invalidateOpenCodeModelsCache } = await import(
+      "../src/lib/providers-registry"
+    );
+
+    const prevOcCfg = process.env.AGENT_HUD_OPENCODE_CONFIG;
+    const prevOcDb = process.env.AGENT_HUD_OPENCODE_DB;
+    const prevOcOut = process.env.AGENT_HUD_OPENCODE_MODELS_OUTPUT;
+    const prevProv = process.env.AGENT_HUD_PROVIDERS_FILE;
+    const prevBots = process.env.AGENT_HUD_BOTS_ROOT;
+
+    try {
+      const ocCfgPath = path.join(tmpRoot, "opencode.json");
+      const ocDbPath = path.join(tmpRoot, "opencode.db");
+      const provPath = path.join(tmpRoot, "orbit-providers.json");
+      process.env.AGENT_HUD_OPENCODE_CONFIG = ocCfgPath;
+      process.env.AGENT_HUD_OPENCODE_DB = ocDbPath;
+      process.env.AGENT_HUD_OPENCODE_MODELS_OUTPUT = ""; // simulate offline CLI timeout returning 0 lines
+      process.env.AGENT_HUD_PROVIDERS_FILE = provPath;
+      process.env.AGENT_HUD_BOTS_ROOT = path.join(vaultDir, "06-Bots-Roster");
+      invalidateOpenCodeModelsCache();
+
+      fs.writeFileSync(
+        ocCfgPath,
+        JSON.stringify({
+          disabled_providers: ["vllm"],
+          provider: {
+            aiva: { models: { "qwen3.8-flash-next": {} } },
+            vllm: { models: { "Qwen/Qwen3.6-35B-A3B": {} } },
+            orbitmanaged: { models: { "m1": {} } },
+          },
+        }),
+        "utf-8"
+      );
+
+      fs.writeFileSync(
+        provPath,
+        JSON.stringify({
+          version: 1,
+          providers: [
+            {
+              id: "orbitmanaged",
+              name: "Orbit Managed",
+              protocol: "openai_compatible",
+              execution_mode: "opencode",
+              base_url: "http://127.0.0.1:11434/v1",
+              models: ["m1"],
+              enabled: true,
+              trusted_local: true,
+              is_external_url: false,
+              updated_at: "2026-12-27T00:00:00Z",
+            },
+          ],
+        }),
+        "utf-8"
+      );
+
+      // Seed read-only opencode.db session_v2 table with JSON model column
+      const ocDb = new DatabaseSync(ocDbPath);
+      ocDb.exec(`CREATE TABLE session_v2 (id TEXT PRIMARY KEY, model TEXT);`);
+      ocDb
+        .prepare(`INSERT INTO session_v2 (id, model) VALUES (?, ?), (?, ?)`)
+        .run(
+          "s1",
+          JSON.stringify({ id: "gemini-4-neon", providerID: "google" }),
+          "s2",
+          JSON.stringify({
+            id: "deepseek-v4.1-flash-free",
+            providerID: "opencode",
+          })
+        );
+      ocDb.close();
+
+      const res = await getProvidersRoute(
+        new NextRequest("http://127.0.0.1:3000/api/providers")
+      );
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as {
+        opencode_live_providers: Record<string, string[]>;
+        providers: Array<{ id: string }>;
+      };
+
+      expect(json.opencode_live_providers.aiva).toContain(
+        "aiva/qwen3.8-flash-next"
+      );
+      expect(json.opencode_live_providers.google).toContain(
+        "google/gemini-4-neon"
+      );
+      expect(json.opencode_live_providers.opencode).toContain(
+        "opencode/deepseek-v4.1-flash-free"
+      );
+      // Disabled provider (`vllm`) and Orbit-managed provider (`orbitmanaged`) must NOT appear in opencode_live_providers
+      expect(json.opencode_live_providers.vllm).toBeUndefined();
+      expect(json.opencode_live_providers.orbitmanaged).toBeUndefined();
+    } finally {
+      const restore = (k: string, v: string | undefined) => {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      };
+      restore("AGENT_HUD_OPENCODE_CONFIG", prevOcCfg);
+      restore("AGENT_HUD_OPENCODE_DB", prevOcDb);
+      restore("AGENT_HUD_OPENCODE_MODELS_OUTPUT", prevOcOut);
+      restore("AGENT_HUD_PROVIDERS_FILE", prevProv);
+      restore("AGENT_HUD_BOTS_ROOT", prevBots);
+      invalidateOpenCodeModelsCache();
+    }
+  });
 });

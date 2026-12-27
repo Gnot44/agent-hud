@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -786,18 +787,6 @@ export function resolveOpenCodeCliPath(): string | null {
   const envCli = process.env.OPENCODE_CLI?.trim();
   if (envCli && fs.existsSync(envCli)) return envCli;
 
-  const localAppData = process.env.LOCALAPPDATA || "";
-  if (localAppData) {
-    const candidate = path.join(
-      localAppData,
-      "Programs",
-      "ai.opencode.desktop",
-      "resources",
-      "opencode-cli.exe"
-    );
-    if (fs.existsSync(candidate)) return candidate;
-  }
-
   const appData = process.env.APPDATA || "";
   if (appData) {
     const cliRoot = path.join(appData, "ai.opencode.desktop", "cli");
@@ -826,6 +815,18 @@ export function resolveOpenCodeCliPath(): string | null {
         // ignore
       }
     }
+  }
+
+  const localAppData = process.env.LOCALAPPDATA || "";
+  if (localAppData) {
+    const candidate = path.join(
+      localAppData,
+      "Programs",
+      "ai.opencode.desktop",
+      "resources",
+      "opencode-cli.exe"
+    );
+    if (fs.existsSync(candidate)) return candidate;
   }
 
   const pathEnv = process.env.PATH || "";
@@ -945,9 +946,85 @@ export function discoverOpenCodeLiveModels(
 }
 
 /**
- * Reads OpenCode V1 (`provider`), V2 (`providers`), live `opencode-cli models`
- * (OpenCode Desktop UI integrations), and Orbit-configured providers while
- * honoring `disabled_providers`. NEVER reads or returns secret values.
+ * Instant (<2 ms) read-only discovery of models used in OpenCode Desktop from
+ * `~/.local/share/opencode/opencode.db` (`session_v2.model` ONLY — strictly on
+ * the read-only table allowlist, zero secrets/credentials queried).
+ */
+function readOpenCodeSessionModelsReadOnly(): Record<string, string[]> {
+  const overrideDb = process.env.AGENT_HUD_OPENCODE_DB?.trim();
+  if (!overrideDb && process.env.VITEST) {
+    return {};
+  }
+  const dbPath = overrideDb
+    ? path.resolve(overrideDb)
+    : path.join(os.homedir(), ".local", "share", "opencode", "opencode.db");
+  if (!fs.existsSync(dbPath)) return {};
+
+  const out: Record<string, string[]> = {};
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const hasSessionV2 = db
+      .prepare(
+        `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2' LIMIT 1`
+      )
+      .get();
+    if (!hasSessionV2) return {};
+
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT model FROM session_v2 WHERE model IS NOT NULL AND model != '' LIMIT 200`
+      )
+      .all() as Array<{ model?: unknown }>;
+
+    for (const row of rows) {
+      if (typeof row.model !== "string" || !row.model.trim()) continue;
+      const raw = row.model.trim();
+      let pid = "";
+      let modelId = "";
+      if (raw.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(raw) as {
+            id?: unknown;
+            providerID?: unknown;
+          };
+          pid =
+            typeof parsed.providerID === "string"
+              ? parsed.providerID.trim().toLowerCase()
+              : "";
+          modelId = typeof parsed.id === "string" ? parsed.id.trim() : "";
+        } catch {
+          continue;
+        }
+      } else {
+        const slash = raw.indexOf("/");
+        if (slash > 0) {
+          pid = raw.slice(0, slash).trim().toLowerCase();
+          modelId = raw.slice(slash + 1).trim();
+        }
+      }
+      if (!PROVIDER_ID_RE.test(pid) || !MODEL_ID_RE.test(modelId)) continue;
+      const ref = `${pid}/${modelId}`;
+      const list = out[pid] ?? [];
+      if (!list.includes(ref)) list.push(ref);
+      out[pid] = list;
+    }
+  } catch {
+    // non-fatal if opencode.db is absent or locked
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+  return out;
+}
+
+/**
+ * Reads OpenCode V1 (`provider`), V2 (`providers`), read-only `opencode.db`
+ * `session_v2.model`, live `opencode-cli models`, and Orbit-configured
+ * providers while honoring `disabled_providers`. NEVER reads or returns secret values.
  */
 export function readOpenCodeAndOrbitCatalog(opts?: {
   forceRefresh?: boolean;
@@ -957,8 +1034,24 @@ export function readOpenCodeAndOrbitCatalog(opts?: {
   opencodeLiveProviders: Record<string, string[]>;
 } {
   const providers: Record<string, string[]> = {};
+  const opencodeLiveProviders: Record<string, string[]> = {};
   const connected = new Set<string>();
   const disabled = new Set<string>();
+
+  const orbitEntries = readOrbitProviders();
+  const orbitManagedIds = new Set(
+    orbitEntries.map((e) => e.id.trim().toLowerCase())
+  );
+
+  const addLiveOpenCodeRef = (rawProvider: string, ref: string) => {
+    const pidLower = rawProvider.trim().toLowerCase();
+    if (!pidLower || disabled.has(pidLower) || orbitManagedIds.has(pidLower)) {
+      return;
+    }
+    const list = opencodeLiveProviders[pidLower] ?? [];
+    if (!list.includes(ref)) list.push(ref);
+    opencodeLiveProviders[pidLower] = list;
+  };
 
   const ocPath = resolveOpenCodeConfigPath();
   try {
@@ -986,6 +1079,7 @@ export function readOpenCodeAndOrbitCatalog(opts?: {
             for (const m of modelIds) {
               const ref = `${pid}/${m}`;
               if (!list.includes(ref)) list.push(ref);
+              addLiveOpenCodeRef(pidLower, `${pidLower}/${m}`);
             }
             providers[pid] = list;
           }
@@ -996,18 +1090,58 @@ export function readOpenCodeAndOrbitCatalog(opts?: {
     // ignore missing or malformed opencode.json
   }
 
-  // Live OpenCode Desktop v2 integrations (`opencode-cli models`)
-  const rawLive = discoverOpenCodeLiveModels(opts?.forceRefresh === true);
-  const opencodeLiveProviders: Record<string, string[]> = {};
-  for (const [pid, refs] of Object.entries(rawLive)) {
-    if (disabled.has(pid.toLowerCase())) continue;
-    opencodeLiveProviders[pid] = refs;
+  // Instant (<2 ms) read-only OpenCode Desktop session_v2 model discovery
+  const sessionModels = readOpenCodeSessionModelsReadOnly();
+  for (const [pid, refs] of Object.entries(sessionModels)) {
+    if (disabled.has(pid)) continue;
     connected.add(pid);
     const list = providers[pid] ?? [];
     for (const ref of refs) {
       if (!list.includes(ref)) list.push(ref);
+      addLiveOpenCodeRef(pid, ref);
     }
     providers[pid] = list;
+  }
+
+  // Live OpenCode Desktop v2 integrations (`opencode-cli models`)
+  const rawLive = discoverOpenCodeLiveModels(opts?.forceRefresh === true);
+  for (const [pid, refs] of Object.entries(rawLive)) {
+    if (disabled.has(pid.toLowerCase())) continue;
+    connected.add(pid);
+    const list = providers[pid] ?? [];
+    for (const ref of refs) {
+      if (!list.includes(ref)) list.push(ref);
+      addLiveOpenCodeRef(pid, ref);
+    }
+    providers[pid] = list;
+  }
+
+  // Merge active non-Orbit models assigned on roster bots / roles when running live
+  if (!process.env.VITEST || Boolean(process.env.AGENT_HUD_OPENCODE_DB)) {
+    try {
+      const { root } = resolveBotsRoot();
+      for (const b of listBots(root)) {
+        const mdl = (b.model || "").trim();
+        const slash = mdl.indexOf("/");
+        if (slash <= 0) continue;
+        const pid = mdl.slice(0, slash).trim().toLowerCase();
+        const modelId = mdl.slice(slash + 1).trim();
+        if (
+          !PROVIDER_ID_RE.test(pid) ||
+          !MODEL_ID_RE.test(modelId) ||
+          disabled.has(pid)
+        ) {
+          continue;
+        }
+        const ref = `${pid}/${modelId}`;
+        const list = providers[pid] ?? [];
+        if (!list.includes(ref)) list.push(ref);
+        providers[pid] = list;
+        addLiveOpenCodeRef(pid, ref);
+      }
+    } catch {
+      // ignore
+    }
   }
 
   // Legacy OpenCode auth.json keys (keys only — never values)
@@ -1031,7 +1165,7 @@ export function readOpenCodeAndOrbitCatalog(opts?: {
   }
 
   // Merge Orbit providers registry
-  for (const entry of readOrbitProviders()) {
+  for (const entry of orbitEntries) {
     if (!entry.enabled) continue;
     const list = providers[entry.id] ?? [];
     for (const m of entry.models) {

@@ -16,6 +16,7 @@ import {
   listOrbitProvidersPublic,
   readOpenCodeAndOrbitCatalog,
   readProviderSecretInternal,
+  refreshOpenCodeLiveModelsAsync,
   sanitizeModelIds,
   setModelTrustOverride,
   setProviderTrustOverride,
@@ -97,9 +98,12 @@ export async function GET(req: NextRequest) {
   if (lanBlocked) return lanBlocked;
 
   const forceRefresh = req.nextUrl.searchParams.get("refresh") === "1";
+  if (forceRefresh) {
+    await refreshOpenCodeLiveModelsAsync(true);
+  }
   const trust = getProviderTrustSummary();
   const { opencodeLiveProviders, connectedProviders } =
-    readOpenCodeAndOrbitCatalog({ forceRefresh });
+    readOpenCodeAndOrbitCatalog({ forceRefresh: false });
   return NextResponse.json({
     providers: listOrbitProvidersPublic(),
     opencode_live_providers: opencodeLiveProviders,
