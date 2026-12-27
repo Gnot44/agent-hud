@@ -67,13 +67,17 @@ built-in `node:sqlite` (WAL)**.
     `~/.gemini/orbit-providers.json` and enforced identically across all 5 TS +
     PowerShell layers). Approving any external/cloud model or provider requires
     acknowledging a generic risk confirmation Pop-up first.
-- **Local-First Obsidian Second Brain (`08-Knowledge-Wiki`), Saved Notes (`07-Saved-Notes`) & 4-Path Dynamic Taint Airlock**:
-  - **2-Stage Knowledge Separation:** `07-Saved-Notes/` stores bookmarked bot
-    replies for mobile reading (**Display-Only forever** so unverified chat never
-    auto-injects into future prompts; full CRUD + idempotent `ยกระดับเป็น Wiki`
-    via `promoted_wiki_id`), while `08-Knowledge-Wiki/<project>/` stores
-    `status: verified` domain facts alongside an **Obsidian Bases** database view
-    (`Knowledge-Base.base`) and mobile task queue (`05-Mobile-Inbox/`).
+- **Local-First Obsidian Second Brain (`08-Knowledge-Wiki`), Skills Studio (`/api/skills`), Saved Notes (`07-Saved-Notes`) & 4-Path Dynamic Taint Airlock**:
+  - **4-Tab Knowledge & Skills Control Room (`คลังความรู้ & Note`):** Separates
+    `ความรู้บอท (Wiki)` (`08-Knowledge-Wiki/<project>/` + `Knowledge-Base.base`
+    Obsidian Bases view), **`Skills`** (`02-Custom-Skills/`, `03-Shared-Skills/`,
+    and `Bot-Exclusive` `<bot>/skills/` with Desktop-only CRUD, `00-Home`
+    WikiLink auto-maintenance, 4-client mirroring + `.sync-manifest.json`
+    SHA-256 sync, and `409 skill_in_use_by_bots` deletion safety), `บันทึก Note`
+    (`07-Saved-Notes/`, **Display-Only forever** + idempotent `ยกระดับเป็น Wiki`
+    via `promoted_wiki_id`), and `งานจากมือถือ` (`05-Mobile-Inbox/`), paired with
+    proactive 1-click **`[[SAVE_ADVICE: wiki | skill | note]]`** capture cards on
+    completed deliverables.
   - **Zero-RAM Thai + English Recall (`node:sqlite` `FTS5 trigram`):** Incremental
     `(mtime_ms, size_bytes)` index in `data/wiki_index.db` with overlapping
     4-char Thai windows, 2-char `LIKE` fallback, 1-hop `[[WikiLinks]]` expansion,

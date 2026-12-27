@@ -152,7 +152,6 @@ export async function runDirectApiPromptTurn(params: {
     const apiKey = readProviderSecretInternal(params.provider.id);
     const sysLines: string[] = [
       "[ORBIT STUDIO DIRECT API MODE — Text / Analysis / Summary Only. You do NOT have file-editing, terminal, or browser tools in this mode. Never claim to have edited files or executed commands; provide clear, accurate text analysis, drafts, or summaries grounded strictly in verified facts.]",
-      SAVE_ADVICE_PROMPT_HINT,
     ];
     if (params.botId) {
       const skillStr =
@@ -457,6 +456,7 @@ export function startDirectApiDispatch(params: DirectApiDispatchParams): {
 
       const sysLines: string[] = [
         "[ORBIT STUDIO DIRECT API MODE — Text / Analysis / Summary Only. You do NOT have file-editing, terminal, or browser tools in this mode. Never claim to have edited files or executed commands; provide clear, accurate text analysis, drafts, or summaries grounded strictly in verified facts.]",
+        SAVE_ADVICE_PROMPT_HINT,
       ];
       if (params.botId) {
         const skillStr =

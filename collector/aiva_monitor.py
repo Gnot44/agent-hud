@@ -411,10 +411,46 @@ def sweep_stale_running_tasks(
             continue
         else:
             next_status = "completed"
+        now_iso = utc_now()
+        dur_ms = int((now - started).total_seconds() * 1000)
         conn.execute(
             "UPDATE agent_tasks SET status = ?, finished_at = ?, duration_ms = ? WHERE id = ?",
-            (next_status, utc_now(), int((now - started).total_seconds() * 1000), task_id),
+            (next_status, now_iso, dur_ms, task_id),
         )
+        # Keep linked `agent_missions` synchronized so reaped tasks never leave a stuck spinner card in UI
+        try:
+            m_rows = conn.execute(
+                "SELECT id, steps_json FROM agent_missions "
+                "WHERE root_task_id = ? AND status IN ('running', 'awaiting_approval')",
+                (task_id,),
+            ).fetchall()
+            for m_id, m_steps_raw in m_rows:
+                step_terminal = "done" if next_status == "completed" else "failed"
+                label = (
+                    "ดำเนินการเสร็จสมบูรณ์"
+                    if next_status == "completed"
+                    else "เซสชันสิ้นสุดการทำงานแล้ว (ปิดสถานะค้างอัตโนมัติ)"
+                )
+                try:
+                    m_steps = json.loads(m_steps_raw or "[]")
+                    if isinstance(m_steps, list):
+                        for st in m_steps:
+                            if isinstance(st, dict) and st.get("status") == "running":
+                                st["status"] = step_terminal
+                                st["summary"] = label
+                                st["finished_at"] = now_iso
+                    patched_steps = json.dumps(m_steps, ensure_ascii=False)
+                except Exception:
+                    patched_steps = m_steps_raw or "[]"
+                conn.execute(
+                    "UPDATE agent_missions SET status = ?, step_label = ?, steps_json = ?, "
+                    "finished_at = COALESCE(finished_at, ?), duration_ms = COALESCE(duration_ms, ?) "
+                    "WHERE id = ?",
+                    (next_status, label, patched_steps, now_iso, dur_ms, m_id),
+                )
+        except sqlite3.OperationalError:
+            # Isolated legacy unit-test DBs without `agent_missions` table
+            pass
         conn.execute(
             """INSERT INTO agent_telemetry
                (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload, created_at)
@@ -423,7 +459,7 @@ def sweep_stale_running_tasks(
                 task_id,
                 "🧹 Auto-reaped stale AIVA task (process no longer alive)",
                 json.dumps({"reaped": True, "pid": pid}, ensure_ascii=False),
-                utc_now(),
+                now_iso,
             ),
         )
         swept += 1

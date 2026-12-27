@@ -541,6 +541,11 @@ export async function syncNotesFolderToVaultGit(): Promise<{
     NOTES_FOLDER_NAME,
     "08-Knowledge-Wiki",
     "05-Mobile-Inbox",
+    "02-Custom-Skills",
+    "03-Shared-Skills",
+    "06-Bots-Roster",
+    "00-Home",
+    ".sync-manifest.json",
   ].filter((folder) => fs.existsSync(path.join(vaultRoot, folder)));
 
   try {

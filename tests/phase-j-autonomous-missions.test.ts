@@ -619,4 +619,32 @@ describe("Round 11 — Autonomous Lead-Consult Missions, Anti-Double-Submit & Mi
     expect(cleaned).toContain("### Inbox Summary\n- Item 1: Approved");
     expect(cleaned).toContain('```json\n{"kept": true}\n```');
   });
+
+  it("auto-reconciles orphan running agent_missions in getHudSnapshot when root_task_id is already terminal", () => {
+    const db = getDb();
+    db.prepare(
+      `INSERT INTO agent_tasks (id, title, executor, tool_category, command_payload, status, risk_level, started_at, finished_at, duration_ms)
+       VALUES ('reaped-root-1', 'Rut956 Wiki Map', 'aiva', 'powershell', '', 'failed', 'low', '2026-12-27T13:19:42Z', '2026-12-27T13:23:09Z', 207000)`
+    ).run();
+    db.prepare(
+      `INSERT INTO agent_missions (id, root_task_id, source_channel, title, user_prompt, lead_target, lead_executor, lead_model, status, step_label, steps_json, started_at)
+       VALUES ('orphan-mission-1', 'reaped-root-1', 'orbit_ui', 'Rut956 Wiki Map', 'scan rut956', 'builder', 'aiva', 'aiva/qwen3.8-flash-next', 'running', '@builder กำลังดำเนินการ...', ?, '2026-12-27T13:19:42Z')`
+    ).run(
+      JSON.stringify([
+        {
+          step: 1,
+          kind: "synthesize",
+          actor: "@builder",
+          status: "running",
+          summary: "@builder กำลังดำเนินการ...",
+        },
+      ])
+    );
+
+    const snap = getHudSnapshot(db);
+    const healed = snap.missions?.find((m) => m.id === "orphan-mission-1");
+    expect(healed?.status).toBe("failed");
+    expect(healed?.finished_at).toBe("2026-12-27T13:23:09Z");
+    expect(healed?.steps.every((s) => s.status !== "running")).toBe(true);
+  });
 });

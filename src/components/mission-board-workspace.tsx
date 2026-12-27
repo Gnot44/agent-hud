@@ -27,6 +27,7 @@ import {
   Send,
   Smartphone,
   Square,
+  Wrench,
   X,
   XCircle,
 } from "lucide-react";
@@ -528,6 +529,39 @@ function cleanRawNoise(text: string): string {
     .trim();
 }
 
+function inferDefaultSkillCategory(
+  projectName?: string | null,
+  botSlug?: string | null
+): string {
+  const proj = (projectName || "").toLowerCase();
+  const bot = (botSlug || "").toLowerCase();
+  if (/rut956|rutos|ford|rfid|mqtt|wireguard/.test(`${proj} ${bot}`)) {
+    return "3-Ford-IoT-RutOS";
+  }
+  if (/office-ops|secretary|outlook|canva/.test(`${proj} ${bot}`)) {
+    return "2-Office-Mail-Canva";
+  }
+  if (/agent-hud|orbit|vault/.test(proj)) {
+    return "4-Agent-HUD";
+  }
+  if (/cost|price|pricing|deal|scout/.test(bot)) {
+    return "6-Commercial-Pricing";
+  }
+  if (/market|content|copy|creative|visual/.test(bot)) {
+    return "5-Marketing-Growth";
+  }
+  return "1-Orchestration-QA";
+}
+
+function slugifyAsciiSkillName(raw: string): string {
+  const ascii = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 44);
+  return ascii && /^[a-z0-9]/.test(ascii) ? ascii : "reusable-workflow-skill";
+}
+
 export function MissionBoardWorkspace({
   rawSnapshot,
   tasks,
@@ -610,7 +644,9 @@ export function MissionBoardWorkspace({
     null
   );
   const [saveNoteOpen, setSaveNoteOpen] = useState(false);
-  const [captureMode, setCaptureMode] = useState<"note" | "wiki">("note");
+  const [captureMode, setCaptureMode] = useState<"note" | "wiki" | "skill">(
+    "note"
+  );
   const [noteTitle, setNoteTitle] = useState("");
   const [noteTags, setNoteTags] = useState("");
   const [wikiProject, setWikiProject] = useState("fleet-pm");
@@ -619,6 +655,10 @@ export function MissionBoardWorkspace({
   const [wikiPrivacy, setWikiPrivacy] = useState<WikiPrivacyTier>("local_only");
   const [wikiConfirmCloud, setWikiConfirmCloud] = useState(false);
   const [wikiStatus, setWikiStatus] = useState<WikiNoteStatus>("verified");
+  const [skillSlug, setSkillSlug] = useState("");
+  const [skillScope, setSkillScope] = useState<"custom" | "shared">("custom");
+  const [skillCategory, setSkillCategory] = useState("1-Orchestration-QA");
+  const [skillDescription, setSkillDescription] = useState("");
   const [noteSelectionText, setNoteSelectionText] = useState("");
   const [noteUseSelection, setNoteUseSelection] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
@@ -626,11 +666,13 @@ export function MissionBoardWorkspace({
   const [notesSubTab, setNotesSubTab] = useState<KnowledgeSubTab>("wiki");
   const [lastSavedNoteId, setLastSavedNoteId] = useState<string | null>(null);
   const [lastSavedWikiId, setLastSavedWikiId] = useState<string | null>(null);
+  const [lastSavedSkillId, setLastSavedSkillId] = useState<string | null>(null);
   const [savedNoteBanner, setSavedNoteBanner] = useState<{
     ok: boolean;
     text: string;
     noteId?: string;
     wikiId?: string;
+    skillId?: string;
     vaultConfigured?: boolean;
   } | null>(null);
 
@@ -1982,6 +2024,20 @@ export function MissionBoardWorkspace({
                         setWikiPrivacy("local_only");
                         setWikiConfirmCloud(false);
                         setWikiStatus("verified");
+                        setSkillSlug(
+                          selectedMission.saveAdvice?.skill_slug ||
+                            slugifyAsciiSkillName(selectedMission.title)
+                        );
+                        setSkillScope("custom");
+                        setSkillCategory(
+                          inferDefaultSkillCategory(
+                            selectedMission.projectName,
+                            selectedMission.leadBotId
+                          )
+                        );
+                        setSkillDescription(
+                          selectedMission.title.slice(0, 180)
+                        );
                         setNoteSelectionText(sel);
                         setNoteUseSelection(sel.length >= 12);
                         setSavedNoteBanner(null);
@@ -1992,7 +2048,7 @@ export function MissionBoardWorkspace({
                           ? "border-violet-500/70 bg-violet-600 text-white"
                           : "border-violet-500/40 bg-violet-950/50 text-violet-200 hover:bg-violet-900/50"
                       }`}
-                      title="เก็บเป็น Note ไว้อ่านบนมือถือ (07-Saved-Notes) หรือบันทึกเป็นความรู้ให้บอทจำในสมองที่ 2 (08-Knowledge-Wiki)"
+                      title="เก็บเป็น Note อ่านเอง, บันทึกความรู้ลงสมองที่ 2 (Wiki) หรือสกัดเป็น Skill ใช้ซ้ำ"
                     >
                       <Bookmark className="h-3 w-3" />
                       บันทึกความรู้ / Note
@@ -2051,11 +2107,11 @@ export function MissionBoardWorkspace({
           )}
         </div>
 
-        {/* Unified Inline Capture Drawer (Option U1: Saved Note vs Second Brain Wiki) */}
+        {/* Unified Inline Capture Drawer (Saved Note vs Second Brain Wiki vs Reusable Skill) */}
         {readerView === "report" && saveNoteOpen && selectedMission && !selectedMission.isPrivate && (
           <div className="mb-2.5 space-y-2.5 rounded-lg border border-violet-500/40 bg-slate-900/85 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex items-center rounded-lg border border-slate-700/80 bg-slate-950/85 p-0.5 text-xs">
+              <div className="inline-flex flex-wrap items-center rounded-lg border border-slate-700/80 bg-slate-950/85 p-0.5 text-xs">
                 <button
                   type="button"
                   onClick={() => setCaptureMode("note")}
@@ -2079,6 +2135,18 @@ export function MissionBoardWorkspace({
                 >
                   <Brain className="h-3 w-3" />
                   บันทึกเป็นความรู้บอท (Wiki)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCaptureMode("skill")}
+                  className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-semibold transition-colors ${
+                    captureMode === "skill"
+                      ? "bg-amber-600 text-white"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Wrench className="h-3 w-3" />
+                  สกัดเป็น Skill ใช้ซ้ำ
                 </button>
               </div>
               <button
@@ -2105,6 +2173,74 @@ export function MissionBoardWorkspace({
                   onChange={(e) => setNoteTags(e.target.value)}
                   placeholder="แท็ก คั่นด้วย , (เช่น fleet-pm, pricing)"
                   className="h-8 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                />
+              </div>
+            ) : captureMode === "skill" ? (
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    value={skillSlug}
+                    onChange={(e) =>
+                      setSkillSlug(
+                        e.target.value
+                          .toLowerCase()
+                          .replace(/[^a-z0-9_-]+/g, "-")
+                      )
+                    }
+                    placeholder="รหัส Skill (เช่น rutos-vlan-check)"
+                    className="h-8 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+                  />
+                  <select
+                    aria-label="ประเภท Skill"
+                    value={skillScope}
+                    onChange={(e) =>
+                      setSkillScope(e.target.value as "custom" | "shared")
+                    }
+                    className="h-8 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2 text-xs text-slate-100"
+                  >
+                    <option value="custom">Custom Skill (เฉพาะทางองค์กร)</option>
+                    <option value="shared">Shared Skill (มาตรฐานกลาง)</option>
+                  </select>
+                  <select
+                    aria-label="หมวดหมู่ Skill"
+                    disabled={skillScope !== "custom"}
+                    value={skillScope === "custom" ? skillCategory : "Shared"}
+                    onChange={(e) => setSkillCategory(e.target.value)}
+                    className="h-8 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2 text-xs text-slate-100 disabled:opacity-60"
+                  >
+                    {skillScope !== "custom" ? (
+                      <option value="Shared">03-Shared-Skills</option>
+                    ) : (
+                      <>
+                        <option value="1-Orchestration-QA">
+                          1 · ระบบคุมทีม AI & QA
+                        </option>
+                        <option value="2-Office-Mail-Canva">
+                          2 · งานออฟฟิศ อีเมล & สไลด์
+                        </option>
+                        <option value="3-Ford-IoT-RutOS">
+                          3 · IoT, RFID & Teltonika RutOS
+                        </option>
+                        <option value="4-Agent-HUD">
+                          4 · Orbit Studio & สมองที่ 2
+                        </option>
+                        <option value="5-Marketing-Growth">
+                          5 · การตลาด คอนเทนต์ & ครีเอทีฟ
+                        </option>
+                        <option value="6-Commercial-Pricing">
+                          6 · ต้นทุน ราคาแพ็กเกจ & Deal Desk
+                        </option>
+                      </>
+                    )}
+                  </select>
+                </div>
+                <input
+                  type="text"
+                  value={skillDescription}
+                  onChange={(e) => setSkillDescription(e.target.value)}
+                  placeholder="เงื่อนไขเรียกใช้ (บอก AI ว่าต้องหยิบ Skill นี้ขึ้นมาใช้เมื่อสั่งงานเรื่องอะไร)..."
+                  className="h-8 w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
                 />
               </div>
             ) : (
@@ -2228,16 +2364,20 @@ export function MissionBoardWorkspace({
                 </div>
               ) : (
                 <span className="text-[11px] text-slate-400">
-                  {captureMode === "wiki"
-                    ? "ทิป: ลากคลุมเฉพาะข้อสรุปหรือตารางที่ยืนยันแล้วก่อนกดปุ่มนี้ เพื่อสกัดเข้าสมองที่ 2 ให้กระชับแม่นยำ"
-                    : "ทิป: ลากคลุมข้อความก่อนกดปุ่มนี้ เพื่อเลือกเก็บเฉพาะท่อนที่ชอบได้"}
+                  {captureMode === "skill"
+                    ? "ทิป: ใช้สำหรับวิธีทำทีละขั้นหรือโค้ดแม่แบบที่ใช้ซ้ำข้ามหลายงาน (ซิงก์เข้า AI ทั้ง 4 ตัวและอัปเดต 00-Home ให้อัตโนมัติ)"
+                    : captureMode === "wiki"
+                      ? "ทิป: ลากคลุมเฉพาะข้อสรุปหรือตารางที่ยืนยันแล้วก่อนกดปุ่มนี้ เพื่อสกัดเข้าสมองที่ 2 ให้กระชับแม่นยำ"
+                      : "ทิป: ลากคลุมข้อความก่อนกดปุ่มนี้ เพื่อเลือกเก็บเฉพาะท่อนที่ชอบได้"}
                 </span>
               )}
               <button
                 type="button"
                 disabled={
                   savingNote ||
-                  !noteTitle.trim() ||
+                  (captureMode === "skill"
+                    ? !skillSlug.trim() || !skillDescription.trim()
+                    : !noteTitle.trim()) ||
                   (captureMode === "wiki" &&
                     wikiPrivacy === "cloud_safe" &&
                     !wikiConfirmCloud)
@@ -2255,7 +2395,53 @@ export function MissionBoardWorkspace({
                       .map((t) => t.trim())
                       .filter(Boolean);
 
-                    if (captureMode === "wiki") {
+                    if (captureMode === "skill") {
+                      const res = await fetch("/api/skills", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          action: "save",
+                          create_only: true,
+                          slug: skillSlug.trim().toLowerCase(),
+                          scope: skillScope,
+                          category:
+                            skillScope === "custom" ? skillCategory : undefined,
+                          description: skillDescription.trim(),
+                          content: bodyContent,
+                        }),
+                      });
+                      const data = (await res.json().catch(() => ({}))) as {
+                        ok?: boolean;
+                        skill?: { id?: string; slug?: string };
+                        vault_configured?: boolean;
+                        error?: string;
+                      };
+                      if (res.ok && data.ok) {
+                        const sid = data.skill?.id;
+                        if (sid) setLastSavedSkillId(sid);
+                        setNotesSubTab("skills");
+                        setSaveNoteOpen(false);
+                        window.dispatchEvent(
+                          new Event("agent-hud:bots-updated")
+                        );
+                        setSavedNoteBanner({
+                          ok: true,
+                          text: `สร้าง Skill "${data.skill?.slug ?? skillSlug}" และซิงก์เข้า AI ทั้ง 4 ตัวเรียบร้อยแล้ว`,
+                          skillId: sid,
+                          vaultConfigured: Boolean(data.vault_configured),
+                        });
+                      } else {
+                        setSavedNoteBanner({
+                          ok: false,
+                          text:
+                            data.error === "skill_already_exists"
+                              ? `มีรหัส Skill "${skillSlug.trim()}" อยู่แล้ว กรุณาเปลี่ยนชื่อรหัสหรือเข้าไปแก้ไขในแท็บ Skills`
+                              : data.error === "secret_detected_in_skill"
+                                ? "ตรวจพบข้อมูลคล้าย API Key / Token ในข้อความ จึงบล็อกการบันทึก"
+                                : `บันทึก Skill ไม่สำเร็จ (${data.error || res.status})`,
+                        });
+                      }
+                    } else if (captureMode === "wiki") {
                       const res = await fetch("/api/wiki", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
@@ -2350,18 +2536,26 @@ export function MissionBoardWorkspace({
                     setSavingNote(false);
                   }
                 }}
-                className="inline-flex h-7 items-center gap-1.5 rounded-md bg-cyan-600 px-3 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-40"
+                className={`inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-xs font-semibold text-white disabled:opacity-40 ${
+                  captureMode === "skill"
+                    ? "bg-amber-600 hover:bg-amber-500"
+                    : "bg-cyan-600 hover:bg-cyan-500"
+                }`}
               >
                 {savingNote ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : captureMode === "skill" ? (
+                  <Wrench className="h-3.5 w-3.5" />
                 ) : captureMode === "wiki" ? (
                   <Brain className="h-3.5 w-3.5" />
                 ) : (
                   <Bookmark className="h-3.5 w-3.5" />
                 )}
-                {captureMode === "wiki"
-                  ? "บันทึกเข้าสมองที่ 2"
-                  : "บันทึกเข้าคลัง Note"}
+                {captureMode === "skill"
+                  ? "บันทึกเข้าคลัง Skills"
+                  : captureMode === "wiki"
+                    ? "บันทึกเข้าสมองที่ 2"
+                    : "บันทึกเข้าคลัง Note"}
               </button>
             </div>
           </div>
@@ -2398,6 +2592,7 @@ export function MissionBoardWorkspace({
                         text: j.message || "ซิงก์ขึ้น Vault แล้ว",
                         noteId: savedNoteBanner.noteId,
                         wikiId: savedNoteBanner.wikiId,
+                        skillId: savedNoteBanner.skillId,
                         vaultConfigured: savedNoteBanner.vaultConfigured,
                       });
                     } finally {
@@ -2418,14 +2613,22 @@ export function MissionBoardWorkspace({
                 <button
                   type="button"
                   onClick={() => {
-                    setNotesSubTab(savedNoteBanner.wikiId ? "wiki" : "notes");
+                    setNotesSubTab(
+                      savedNoteBanner.skillId
+                        ? "skills"
+                        : savedNoteBanner.wikiId
+                          ? "wiki"
+                          : "notes"
+                    );
                     setReaderView("notes");
                   }}
                   className="inline-flex h-6 items-center rounded-md border border-slate-700 bg-slate-900 px-2 text-[11px] font-medium text-slate-200 hover:border-cyan-500/60"
                 >
-                  {savedNoteBanner.wikiId
-                    ? "เปิดดูในคลัง Wiki"
-                    : "เปิดดูในคลัง Note"}
+                  {savedNoteBanner.skillId
+                    ? "เปิดดูในคลัง Skills"
+                    : savedNoteBanner.wikiId
+                      ? "เปิดดูในคลัง Wiki"
+                      : "เปิดดูในคลัง Note"}
                 </button>
               )}
               <button
@@ -2453,8 +2656,12 @@ export function MissionBoardWorkspace({
               initialSubTab={notesSubTab}
               initialSelectedId={lastSavedNoteId}
               initialSelectedWikiId={lastSavedWikiId}
+              initialSelectedSkillId={lastSavedSkillId}
               knownProjects={workspaces.map((w) => w.name)}
               onWikiChanged={() => loadWikiCatalog()}
+              onSkillsChanged={() =>
+                window.dispatchEvent(new Event("agent-hud:bots-updated"))
+              }
               onLoadInboxToComposer={(item) => {
                 setDispatchInput(item.content);
                 setReaderView("report");
@@ -3153,6 +3360,35 @@ export function MissionBoardWorkspace({
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                         {adv.destination === "skill" ? (
                           <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCaptureMode("skill");
+                                setSkillSlug(
+                                  adv.skill_slug ||
+                                    slugifyAsciiSkillName(adv.title)
+                                );
+                                setSkillScope("custom");
+                                setSkillCategory(
+                                  inferDefaultSkillCategory(
+                                    selectedMission.projectName,
+                                    selectedMission.leadBotId
+                                  )
+                                );
+                                setSkillDescription(
+                                  [adv.title, adv.reason]
+                                    .filter(Boolean)
+                                    .join(" — ")
+                                    .slice(0, 320)
+                                );
+                                setSavedNoteBanner(null);
+                                setSaveNoteOpen(true);
+                              }}
+                              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-amber-600 px-2.5 text-[11.5px] font-semibold text-white hover:bg-amber-500"
+                            >
+                              <Wrench className="h-3 w-3" />
+                              เปิดบันทึกเป็น Skill 1 คลิก
+                            </button>
                             <button
                               type="button"
                               onClick={async () => {

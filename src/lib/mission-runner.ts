@@ -11,7 +11,11 @@ import {
   type ResolvedAttachmentBundle,
 } from "./attachments";
 import { extractGoogleSheetLinks } from "./google-sheets-url";
-import { parseBotMarkdown, resolveBotsRoot } from "./bots";
+import {
+  mergeBotSkillsWithExclusive,
+  parseBotMarkdown,
+  resolveBotsRoot,
+} from "./bots";
 import {
   DEFAULT_LOCAL_MODEL,
   isLocalModelId,
@@ -472,9 +476,14 @@ async function defaultExecuteTurn(input: MissionTurnInput): Promise<MissionTurnO
     });
 
     let settled = false;
+    let exitDrainTimer: ReturnType<typeof setTimeout> | null = null;
     const finish = (code: number | null) => {
       if (settled) return;
       settled = true;
+      if (exitDrainTimer) {
+        clearTimeout(exitDrainTimer);
+        exitDrainTimer = null;
+      }
       if (missionId) activeMissionChildren.delete(missionId);
       const cleaned = cleanCliStdout(rawOut);
       if (code === 0) {
@@ -496,6 +505,16 @@ async function defaultExecuteTurn(input: MissionTurnInput): Promise<MissionTurnO
       // handled on close/error
     }
 
+    child.on("exit", (code) => {
+      if (!settled && !exitDrainTimer) {
+        exitDrainTimer = setTimeout(() => {
+          exitDrainTimer = null;
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          finish(code);
+        }, 350);
+      }
+    });
     child.on("close", (code) => finish(code));
     child.on("error", () => finish(null));
   });
@@ -661,7 +680,10 @@ function resolveAllowedConsultants(params: {
           model: bModel,
           localOnly: lo,
           memoryPolicy: "zero_memory",
-          skills: Array.isArray(parsed.front.skills) ? parsed.front.skills : [],
+          skills: mergeBotSkillsWithExclusive(
+            path.join(botsRoot, ent.name),
+            parsed.front.skills
+          ),
           persona: parsed.body || "",
         });
       }

@@ -472,7 +472,7 @@ function frontScalar(value: string | string[] | undefined, fallback = ""): strin
 }
 
 /** Phase F: discovers `<botDir>/skills/<skill-slug>/SKILL.md` — exclusive to this bot. */
-function listExclusiveSkills(botDir: string): string[] {
+export function listExclusiveSkills(botDir: string): string[] {
   const skillsDir = path.join(botDir, "skills");
   let entries: fs.Dirent[];
   try {
@@ -489,6 +489,21 @@ function listExclusiveSkills(botDir: string): string[] {
     }
   }
   return skills.sort();
+}
+
+/** Single resolver merging explicit `bot.md` `skills:` with `<botDir>/skills/<slug>/SKILL.md`. */
+export function mergeBotSkillsWithExclusive(
+  botDir: string,
+  frontSkillsRaw: unknown
+): string[] {
+  const frontSkills = Array.isArray(frontSkillsRaw)
+    ? frontSkillsRaw.filter((s): s is string => typeof s === "string" && s.trim() !== "")
+    : [];
+  const merged = [...frontSkills];
+  for (const ex of listExclusiveSkills(botDir)) {
+    if (!merged.includes(ex)) merged.push(ex);
+  }
+  return merged;
 }
 
 export function listBots(root: string): BotSummary[] {
@@ -508,14 +523,8 @@ export function listBots(root: string): BotSummary[] {
       const stat = fs.statSync(botFile);
       const { front, body } = parseBotMarkdown(fs.readFileSync(botFile, "utf-8"));
       const localOnly = frontScalar(front.local_only, "true").toLowerCase() !== "false";
-      const frontSkills = Array.isArray(front.skills) ? front.skills : [];
       const exclusiveSkills = listExclusiveSkills(botDir);
-      // Bot-exclusive skills merge into `skills` (deduplicated) so they appear on
-      // this bot's UI card and Edit checkboxes without polluting other bots.
-      const skills = [...frontSkills];
-      for (const s of exclusiveSkills) {
-        if (!skills.includes(s)) skills.push(s);
-      }
+      const skills = mergeBotSkillsWithExclusive(botDir, front.skills);
       const team = inferBotTeam({
         slug: entry.name,
         team: typeof front.team === "string" ? front.team : undefined,

@@ -374,6 +374,7 @@ export function getHudSnapshot(
 
   let missionRows: Record<string, unknown>[] = [];
   try {
+    reconcileOrphanMissions(db);
     missionRows = db
       .prepare(`SELECT * FROM agent_missions ORDER BY started_at DESC LIMIT 40`)
       .all() as Record<string, unknown>[];
@@ -391,6 +392,88 @@ export function getHudSnapshot(
     scoreSummary,
     missions: missionRows.map(mapMissionRow),
   };
+}
+
+/**
+ * Heals any `agent_missions` row left in `running` / `awaiting_approval` when its
+ * `root_task_id` in `agent_tasks` has already reached a terminal state (e.g. reaped
+ * after a Windows inherited-pipe hang or across a server restart).
+ */
+export function reconcileOrphanMissions(db: DatabaseSync): number {
+  const orphans = db
+    .prepare(
+      `SELECT m.id, m.started_at, m.steps_json,
+              t.status AS task_status,
+              t.finished_at AS task_finished_at,
+              t.duration_ms AS task_duration_ms
+       FROM agent_missions m
+       JOIN agent_tasks t ON t.id = m.root_task_id
+       WHERE m.status IN ('running', 'awaiting_approval')
+         AND t.status IN ('completed', 'failed', 'killed', 'rejected')`
+    )
+    .all() as Array<{
+    id: string;
+    started_at: string;
+    steps_json: string;
+    task_status: string;
+    task_finished_at: string | null;
+    task_duration_ms: number | null;
+  }>;
+
+  if (orphans.length === 0) return 0;
+
+  const nowIso = new Date().toISOString();
+  for (const row of orphans) {
+    const nextMissionStatus: AgentMission["status"] =
+      row.task_status === "completed"
+        ? "completed"
+        : row.task_status === "killed" || row.task_status === "rejected"
+          ? "killed"
+          : "failed";
+    const endIso = row.task_finished_at || nowIso;
+    const stepStatus = nextMissionStatus === "completed" ? "done" : "failed";
+    const stepLabel =
+      nextMissionStatus === "completed"
+        ? "ดำเนินการเสร็จสมบูรณ์"
+        : nextMissionStatus === "killed"
+          ? "ยกเลิกภารกิจโดยผู้ใช้"
+          : "เซสชันสิ้นสุดการทำงานแล้ว (ปิดสถานะค้างอัตโนมัติ)";
+    const patchedSteps = safeJsonParse<MissionTrailStep[]>(
+      row.steps_json,
+      []
+    ).map((s) =>
+      s.status === "running"
+        ? {
+            ...s,
+            status: stepStatus as "done" | "failed",
+            summary: stepLabel,
+            finished_at: endIso,
+          }
+        : s
+    );
+    const durMs =
+      typeof row.task_duration_ms === "number" && row.task_duration_ms >= 0
+        ? row.task_duration_ms
+        : Math.max(0, Date.parse(endIso) - (Date.parse(row.started_at) || Date.parse(endIso)));
+
+    db.prepare(
+      `UPDATE agent_missions
+       SET status = ?,
+           step_label = ?,
+           steps_json = ?,
+           finished_at = COALESCE(finished_at, ?),
+           duration_ms = COALESCE(duration_ms, ?)
+       WHERE id = ?`
+    ).run(
+      nextMissionStatus,
+      stepLabel,
+      JSON.stringify(patchedSteps),
+      endIso,
+      durMs,
+      row.id
+    );
+  }
+  return orphans.length;
 }
 
 export function applyTaskAction(

@@ -21,6 +21,7 @@ import {
   Smartphone,
   Sparkles,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 
@@ -74,7 +75,43 @@ export interface MobileInboxItem {
   content: string;
 }
 
-export type KnowledgeSubTab = "wiki" | "notes" | "inbox";
+export type SkillScope = "custom" | "shared" | "bot_exclusive";
+
+export interface VaultSkillItem {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  scope: SkillScope;
+  category: string;
+  owner_bot?: string;
+  assigned_bots: string[];
+  rel_path: string;
+  updated: string;
+  excerpt: string;
+  content: string;
+  extra_files_count: number;
+}
+
+export type KnowledgeSubTab = "wiki" | "skills" | "notes" | "inbox";
+
+const DEFAULT_SKILL_CATEGORIES = [
+  "1-Orchestration-QA",
+  "2-Office-Mail-Canva",
+  "3-Ford-IoT-RutOS",
+  "4-Agent-HUD",
+  "5-Marketing-Growth",
+  "6-Commercial-Pricing",
+];
+
+const DEFAULT_SKILL_CATEGORY_LABELS: Record<string, string> = {
+  "1-Orchestration-QA": "1 · ระบบคุมทีม AI & QA",
+  "2-Office-Mail-Canva": "2 · งานออฟฟิศ อีเมล & สไลด์",
+  "3-Ford-IoT-RutOS": "3 · IoT, RFID & Teltonika RutOS",
+  "4-Agent-HUD": "4 · Orbit Studio & สมองที่ 2",
+  "5-Marketing-Growth": "5 · การตลาด คอนเทนต์ & ครีเอทีฟ",
+  "6-Commercial-Pricing": "6 · ต้นทุน ราคาแพ็กเกจ & Deal Desk",
+};
 
 const WIKI_TYPE_LABELS: Record<WikiNoteType, string> = {
   pricing: "ราคา & ต้นทุน",
@@ -89,9 +126,11 @@ interface SavedNotesPanelProps {
   initialSubTab?: KnowledgeSubTab;
   initialSelectedId?: string | null;
   initialSelectedWikiId?: string | null;
+  initialSelectedSkillId?: string | null;
   knownProjects?: string[];
   onLoadInboxToComposer?: (item: MobileInboxItem) => void;
   onWikiChanged?: () => void;
+  onSkillsChanged?: () => void;
   renderMarkdown: (markdown: string) => React.ReactNode;
 }
 
@@ -99,13 +138,22 @@ export function SavedNotesPanel({
   initialSubTab,
   initialSelectedId,
   initialSelectedWikiId,
+  initialSelectedSkillId,
   knownProjects = [],
   onLoadInboxToComposer,
   onWikiChanged,
+  onSkillsChanged,
   renderMarkdown,
 }: SavedNotesPanelProps) {
   const [subTab, setSubTab] = useState<KnowledgeSubTab>(
-    initialSubTab ?? (initialSelectedWikiId ? "wiki" : initialSelectedId ? "notes" : "wiki")
+    initialSubTab ??
+      (initialSelectedSkillId
+        ? "skills"
+        : initialSelectedWikiId
+          ? "wiki"
+          : initialSelectedId
+            ? "notes"
+            : "wiki")
   );
 
   // Saved Notes (07-Saved-Notes) state
@@ -151,6 +199,36 @@ export function SavedNotesPanel({
     content: "",
   });
 
+  // Skills Vault (02-Custom-Skills + 03-Shared-Skills + Bot-Exclusive) state
+  const [skills, setSkills] = useState<VaultSkillItem[]>([]);
+  const [skillTotalCount, setSkillTotalCount] = useState<number>(0);
+  const [skillCategories, setSkillCategories] = useState<string[]>(
+    DEFAULT_SKILL_CATEGORIES
+  );
+  const [skillCategoryLabels, setSkillCategoryLabels] = useState<
+    Record<string, string>
+  >(DEFAULT_SKILL_CATEGORY_LABELS);
+  const [skillBots, setSkillBots] = useState<
+    Array<{ slug: string; name: string; team: string }>
+  >([]);
+  const [selectedSkillId, setSelectedSkillId] = useState<string | null>(
+    initialSelectedSkillId ?? null
+  );
+  const [skillScopeFilter, setSkillScopeFilter] = useState<"" | SkillScope>("");
+  const [skillCategoryFilter, setSkillCategoryFilter] = useState("");
+  const [skillFormMode, setSkillFormMode] = useState<
+    "closed" | "create" | "edit"
+  >("closed");
+  const [skillForm, setSkillForm] = useState({
+    id: "",
+    slug: "",
+    scope: "custom" as SkillScope,
+    category: "4-Agent-HUD",
+    owner_bot: "",
+    description: "",
+    content: "",
+  });
+
   // Shared toolbar state
   const [vaultConfigured, setVaultConfigured] = useState<boolean>(false);
   const [query, setQuery] = useState("");
@@ -182,8 +260,22 @@ export function SavedNotesPanel({
     }
   }, [initialSelectedWikiId]);
 
+  useEffect(() => {
+    if (initialSelectedSkillId) {
+      setSubTab("skills");
+      setSelectedSkillId(initialSelectedSkillId);
+    }
+  }, [initialSelectedSkillId]);
+
   const loadAll = useCallback(
-    async (q = query, tag = activeTag, proj = projectFilter, st = statusFilter) => {
+    async (
+      q = query,
+      tag = activeTag,
+      proj = projectFilter,
+      st = statusFilter,
+      skScope = skillScopeFilter,
+      skCat = skillCategoryFilter
+    ) => {
       setLoading(true);
       try {
         const noteParams = new URLSearchParams();
@@ -195,9 +287,15 @@ export function SavedNotesPanel({
         if (proj.trim()) wikiParams.set("project", proj.trim());
         if (st.trim()) wikiParams.set("status", st.trim());
 
-        const [notesRes, wikiRes] = await Promise.all([
+        const skillParams = new URLSearchParams();
+        if (q.trim()) skillParams.set("q", q.trim());
+        if (skScope.trim()) skillParams.set("scope", skScope.trim());
+        if (skCat.trim()) skillParams.set("category", skCat.trim());
+
+        const [notesRes, wikiRes, skillsRes] = await Promise.all([
           fetch(`/api/notes?${noteParams.toString()}`, { cache: "no-store" }),
           fetch(`/api/wiki?${wikiParams.toString()}`, { cache: "no-store" }),
+          fetch(`/api/skills?${skillParams.toString()}`, { cache: "no-store" }),
         ]);
 
         if (notesRes.ok) {
@@ -242,19 +340,81 @@ export function SavedNotesPanel({
             return iList[0]?.filename ?? null;
           });
         }
+
+        if (skillsRes.ok) {
+          const sData = (await skillsRes.json()) as {
+            skills?: VaultSkillItem[];
+            total_count?: number;
+            categories?: string[];
+            category_labels?: Record<string, string>;
+            bots?: Array<{ slug: string; name: string; team: string }>;
+            vault_configured?: boolean;
+          };
+          const sList = Array.isArray(sData.skills) ? sData.skills : [];
+          setSkills(sList);
+          setSkillTotalCount(
+            typeof sData.total_count === "number"
+              ? sData.total_count
+              : sList.length
+          );
+          if (Array.isArray(sData.categories) && sData.categories.length > 0) {
+            setSkillCategories(sData.categories);
+          }
+          if (
+            sData.category_labels &&
+            typeof sData.category_labels === "object"
+          ) {
+            setSkillCategoryLabels((prev) => ({
+              ...prev,
+              ...sData.category_labels,
+            }));
+          }
+          if (Array.isArray(sData.bots)) {
+            setSkillBots(sData.bots);
+          }
+          if (typeof sData.vault_configured === "boolean") {
+            setVaultConfigured(sData.vault_configured);
+          }
+          setSelectedSkillId((prev) => {
+            if (prev && sList.some((x) => x.id === prev)) return prev;
+            return sList[0]?.id ?? null;
+          });
+        }
       } finally {
         setLoading(false);
       }
     },
-    [query, activeTag, projectFilter, statusFilter]
+    [
+      query,
+      activeTag,
+      projectFilter,
+      statusFilter,
+      skillScopeFilter,
+      skillCategoryFilter,
+    ]
   );
 
   useEffect(() => {
     const t = setTimeout(() => {
-      void loadAll(query, activeTag, projectFilter, statusFilter);
+      void loadAll(
+        query,
+        activeTag,
+        projectFilter,
+        statusFilter,
+        skillScopeFilter,
+        skillCategoryFilter
+      );
     }, 140);
     return () => clearTimeout(t);
-  }, [query, activeTag, projectFilter, statusFilter, loadAll]);
+  }, [
+    query,
+    activeTag,
+    projectFilter,
+    statusFilter,
+    skillScopeFilter,
+    skillCategoryFilter,
+    loadAll,
+  ]);
 
   const allProjectChoices = useMemo(() => {
     const set = new Set<string>(["shared", "fleet-pm", "agent-hud"]);
@@ -267,6 +427,8 @@ export function SavedNotesPanel({
     notes.find((n) => n.id === selectedNoteId) ?? notes[0] ?? null;
   const selectedWiki =
     wikiNotes.find((w) => w.id === selectedWikiId) ?? wikiNotes[0] ?? null;
+  const selectedSkill =
+    skills.find((s) => s.id === selectedSkillId) ?? skills[0] ?? null;
   const selectedInbox =
     inboxItems.find((i) => i.filename === selectedInboxFile) ??
     inboxItems[0] ??
@@ -621,6 +783,149 @@ export function SavedNotesPanel({
     }
   };
 
+  // ── Skills Vault (02-Custom-Skills / 03-Shared-Skills / Bot-Exclusive) CRUD ─
+  const openCreateSkillForm = () => {
+    setSubTab("skills");
+    setSkillFormMode("create");
+    setSkillForm({
+      id: "",
+      slug: "",
+      scope:
+        skillScopeFilter === "shared" || skillScopeFilter === "bot_exclusive"
+          ? skillScopeFilter
+          : "custom",
+      category: skillCategoryFilter || "4-Agent-HUD",
+      owner_bot: skillBots[0]?.slug ?? "",
+      description: "",
+      content: "## ขั้นตอนการทำงาน (Step-by-Step Workflow)\n\n1. \n2. \n\n## กติกาและการตรวจสอบผล\n\n- ",
+    });
+    setNotice(null);
+  };
+
+  const openEditSkillForm = (sk: VaultSkillItem) => {
+    setSkillFormMode("edit");
+    setSkillForm({
+      id: sk.id,
+      slug: sk.slug,
+      scope: sk.scope,
+      category: sk.category,
+      owner_bot: sk.owner_bot ?? "",
+      description: sk.description,
+      content: sk.content,
+    });
+    setNotice(null);
+  };
+
+  const handleSaveSkillForm = async () => {
+    if (saving) return;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const isCreate = skillFormMode === "create";
+      const res = await fetch("/api/skills", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save",
+          ...(isCreate
+            ? {
+                create_only: true,
+                slug: skillForm.slug.trim().toLowerCase(),
+                scope: skillForm.scope,
+                category:
+                  skillForm.scope === "custom" ? skillForm.category : undefined,
+                owner_bot:
+                  skillForm.scope === "bot_exclusive"
+                    ? skillForm.owner_bot
+                    : undefined,
+              }
+            : { id: skillForm.id }),
+          description: skillForm.description.trim(),
+          content: skillForm.content,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        skill?: VaultSkillItem;
+        error?: string;
+      };
+      if (res.ok && data.ok && data.skill) {
+        setSkillFormMode("closed");
+        setSelectedSkillId(data.skill.id);
+        onSkillsChanged?.();
+        setNotice({
+          ok: true,
+          text: isCreate
+            ? `สร้าง Skill "${data.skill.slug}" เรียบร้อยแล้ว — ซิงก์เข้า AI ทั้ง 4 ตัวและอัปเดตหน้าสารบัญ 00-Home ให้อัตโนมัติ`
+            : `บันทึกการแก้ไข Skill "${data.skill.slug}" และซิงก์เข้า AI ทั้ง 4 ตัวเรียบร้อยแล้ว`,
+        });
+        await loadAll();
+      } else {
+        setNotice({
+          ok: false,
+          text:
+            data.error === "skill_already_exists"
+              ? `มีรหัส Skill "${skillForm.slug.trim()}" อยู่ในคลังแล้ว กรุณาใช้ชื่ออื่นหรือกดแก้ไขตัวเดิม`
+              : data.error === "secret_detected_in_skill"
+                ? "ตรวจพบข้อมูลคล้าย API Key / Token ในเนื้อหา จึงบล็อกการบันทึก"
+                : data.error === "unsafe_skill_content"
+                  ? "ตรวจพบแพตเทิร์นคำสั่งแฝงที่ไม่ปลอดภัยในเนื้อหา Skill"
+                  : `บันทึก Skill ไม่สำเร็จ (${data.error || res.status})`,
+        });
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteSkill = async (sk: VaultSkillItem) => {
+    if (
+      deletingId ||
+      !window.confirm(
+        `ต้องการลบ Skill "${sk.slug}" (${sk.rel_path}) ออกจากคลังและ AI ทั้ง 4 ตัวใช่ไหม?`
+      )
+    ) {
+      return;
+    }
+    setDeletingId(sk.id);
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `/api/skills?id=${encodeURIComponent(sk.id)}`,
+        { method: "DELETE" }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        bots?: string[];
+      };
+      if (res.ok && data.ok) {
+        if (skillFormMode === "edit" && skillForm.id === sk.id) {
+          setSkillFormMode("closed");
+        }
+        onSkillsChanged?.();
+        setNotice({
+          ok: true,
+          text: `ลบ Skill "${sk.slug}" และทำความสะอาดลิงก์ใน 00-Home เรียบร้อยแล้ว`,
+        });
+        await loadAll();
+      } else if (data.error === "skill_in_use_by_bots") {
+        const botList = (data.bots ?? []).map((b) => `@${b}`).join(", ");
+        setNotice({
+          ok: false,
+          text: `ลบ "${sk.slug}" ไม่ได้ เพราะยังมีบอทผูกใช้งานอยู่ (${botList}) — กรุณาถอด Skill นี้ออกจากบอทในหน้า "จัดการบอท" ก่อนลบ`,
+        });
+      } else {
+        setNotice({
+          ok: false,
+          text: `ลบ Skill ไม่สำเร็จ (${data.error || res.status})`,
+        });
+      }
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
       {/* Row 1: 3-Mode Knowledge Switcher + Create Wiki + Obsidian Vault Sync */}
@@ -630,7 +935,11 @@ export function SavedNotesPanel({
             type="button"
             onClick={() => {
               setSubTab("wiki");
+              setSkillScopeFilter("");
+              setSkillCategoryFilter("");
+              setActiveTag("");
               setEditingNoteId(null);
+              setSkillFormMode("closed");
             }}
             className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors ${
               subTab === "wiki"
@@ -654,8 +963,42 @@ export function SavedNotesPanel({
           <button
             type="button"
             onClick={() => {
-              setSubTab("notes");
+              setSubTab("skills");
+              setProjectFilter("");
+              setStatusFilter("");
+              setActiveTag("");
               setWikiFormMode("closed");
+              setEditingNoteId(null);
+            }}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors ${
+              subTab === "skills"
+                ? "bg-cyan-600 text-white"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Wrench className="h-3.5 w-3.5" />
+            <span>Skills</span>
+            <span
+              className={`rounded-full px-1.5 py-0.2 text-[10px] ${
+                subTab === "skills"
+                  ? "bg-white/20 text-white"
+                  : "bg-slate-800 text-slate-300"
+              }`}
+            >
+              {skills.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSubTab("notes");
+              setProjectFilter("");
+              setStatusFilter("");
+              setSkillScopeFilter("");
+              setSkillCategoryFilter("");
+              setWikiFormMode("closed");
+              setSkillFormMode("closed");
             }}
             className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors ${
               subTab === "notes"
@@ -680,7 +1023,13 @@ export function SavedNotesPanel({
             type="button"
             onClick={() => {
               setSubTab("inbox");
+              setProjectFilter("");
+              setStatusFilter("");
+              setSkillScopeFilter("");
+              setSkillCategoryFilter("");
+              setActiveTag("");
               setWikiFormMode("closed");
+              setSkillFormMode("closed");
               setEditingNoteId(null);
             }}
             className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors ${
@@ -706,14 +1055,25 @@ export function SavedNotesPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={openCreateWikiForm}
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-950/60 px-2.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-900/60"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            สร้างความรู้ Wiki
-          </button>
+          {subTab === "skills" ? (
+            <button
+              type="button"
+              onClick={openCreateSkillForm}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-950/55 px-2.5 text-xs font-semibold text-amber-200 hover:bg-amber-900/55"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              สร้าง Skill
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={openCreateWikiForm}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-950/60 px-2.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-900/60"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              สร้างความรู้ Wiki
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void loadAll()}
@@ -728,7 +1088,7 @@ export function SavedNotesPanel({
             onClick={() => void handleSyncVault()}
             title={
               vaultConfigured
-                ? "ซิงก์โฟลเดอร์ 07-Saved-Notes, 08-Knowledge-Wiki (รวมตาราง .base) และ 05-Mobile-Inbox ขึ้น Private Vault สำหรับ Obsidian มือถือ"
+                ? "ซิงก์คลังความรู้ Wiki, Skills, Saved Notes และสารบัญ 00-Home ขึ้น Private Vault สำหรับ Obsidian มือถือ"
                 : "ยังไม่ได้เชื่อมต่อ Knowledge Vault (เก็บใน ~/.gemini/notes และ ~/.gemini/wiki)"
             }
             className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-violet-600 px-3 text-xs font-semibold text-white hover:bg-violet-700 disabled:opacity-40"
@@ -756,11 +1116,49 @@ export function SavedNotesPanel({
               placeholder={
                 subTab === "wiki"
                   ? "ค้นหาหัวข้อ Wiki, คำพ้อง (Aliases), เนื้อหา หรือโปรเจกต์..."
-                  : "ค้นหาชื่อ Note, เนื้อหา, โปรเจกต์ หรือแท็ก..."
+                  : subTab === "skills"
+                    ? "ค้นหาชื่อ Skill, เงื่อนไขเรียกใช้ (Trigger), บอทที่ผูกอยู่ หรือเนื้อหา..."
+                    : "ค้นหาชื่อ Note, เนื้อหา, โปรเจกต์ หรือแท็ก..."
               }
               className="h-8 w-full rounded-lg border border-slate-700/80 bg-slate-950/80 pr-3 pl-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
             />
           </div>
+
+          {subTab === "skills" && (
+            <>
+              <select
+                aria-label="กรองตามประเภท Skill"
+                value={skillScopeFilter}
+                onChange={(e) => {
+                  const next = e.target.value as "" | SkillScope;
+                  setSkillScopeFilter(next);
+                  if (next && next !== "custom") setSkillCategoryFilter("");
+                }}
+                className="h-8 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none"
+              >
+                <option value="">ทุกประเภท Skill</option>
+                <option value="custom">Custom (เฉพาะทางองค์กร)</option>
+                <option value="shared">Shared (มาตรฐานกลาง 4 AI)</option>
+                <option value="bot_exclusive">Bot-Exclusive (เฉพาะตัวบอท)</option>
+              </select>
+
+              {(skillScopeFilter === "" || skillScopeFilter === "custom") && (
+                <select
+                  aria-label="กรองตามหมวดหมู่ Skill"
+                  value={skillCategoryFilter}
+                  onChange={(e) => setSkillCategoryFilter(e.target.value)}
+                  className="h-8 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none"
+                >
+                  <option value="">ทุกหมวดหมู่</option>
+                  {skillCategories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {skillCategoryLabels[cat] ?? cat}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </>
+          )}
 
           {subTab === "wiki" && (
             <>
@@ -1268,6 +1666,394 @@ export function SavedNotesPanel({
 
                     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
                       {renderMarkdown(selectedWiki.content)}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ── VIEW 1B: SKILLS STUDIO (02-Custom-Skills + 03-Shared-Skills + Bot-Exclusive) */}
+      {subTab === "skills" && (
+        <>
+          {skillFormMode !== "closed" ? (
+            <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto rounded-xl border border-amber-500/40 bg-slate-950/75 p-3.5">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                <span className="text-sm font-bold text-slate-100">
+                  {skillFormMode === "create"
+                    ? "สร้าง Skill วิธีทำ/ขั้นตอนใช้ซ้ำใหม่ (ซิงก์เข้า AI ทั้ง 4 ตัวอัตโนมัติ)"
+                    : `แก้ไข Skill: ${skillForm.slug}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSkillFormMode("closed")}
+                  className="text-xs text-slate-400 hover:text-slate-100"
+                >
+                  ยกเลิก
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                    รหัสชื่อ Skill (slug ภาษาอังกฤษตัวเล็ก)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={skillFormMode === "edit"}
+                    value={skillForm.slug}
+                    onChange={(e) =>
+                      setSkillForm((f) => ({
+                        ...f,
+                        slug: e.target.value
+                          .toLowerCase()
+                          .replace(/[^a-z0-9_-]+/g, "-"),
+                      }))
+                    }
+                    placeholder="เช่น rutos-vlan-failover-check"
+                    className="h-8 w-full rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 font-mono text-xs text-slate-100 focus:border-amber-500 focus:outline-none disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                    ประเภทการจัดเก็บ
+                  </label>
+                  <select
+                    disabled={skillFormMode === "edit"}
+                    value={skillForm.scope}
+                    onChange={(e) =>
+                      setSkillForm((f) => ({
+                        ...f,
+                        scope: e.target.value as SkillScope,
+                      }))
+                    }
+                    className="h-8 w-full rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 text-xs text-slate-100 disabled:opacity-60"
+                  >
+                    <option value="custom">
+                      Custom Skill (02-Custom-Skills · ใช้ได้ทุก AI)
+                    </option>
+                    <option value="shared">
+                      Shared Skill (03-Shared-Skills · มาตรฐานกลาง)
+                    </option>
+                    {skillBots.length > 0 && (
+                      <option value="bot_exclusive">
+                        Bot-Exclusive (เฉพาะตัวบอท 1 ตัว)
+                      </option>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  {skillForm.scope === "bot_exclusive" ? (
+                    <>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                        ผูกเฉพาะตัวบอท
+                      </label>
+                      <select
+                        disabled={skillFormMode === "edit"}
+                        value={skillForm.owner_bot}
+                        onChange={(e) =>
+                          setSkillForm((f) => ({
+                            ...f,
+                            owner_bot: e.target.value,
+                          }))
+                        }
+                        className="h-8 w-full rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 text-xs text-slate-100 disabled:opacity-60"
+                      >
+                        {skillBots.map((b) => (
+                          <option key={b.slug} value={b.slug}>
+                            @{b.slug} ({b.name})
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  ) : (
+                    <>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                        หมวดหมู่ในคลัง (Category)
+                      </label>
+                      <select
+                        disabled={
+                          skillFormMode === "edit" ||
+                          skillForm.scope !== "custom"
+                        }
+                        value={
+                          skillForm.scope === "custom"
+                            ? skillForm.category
+                            : "Shared"
+                        }
+                        onChange={(e) =>
+                          setSkillForm((f) => ({
+                            ...f,
+                            category: e.target.value,
+                          }))
+                        }
+                        className="h-8 w-full rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 text-xs text-slate-100 disabled:opacity-60"
+                      >
+                        {skillForm.scope !== "custom" ? (
+                          <option value="Shared">
+                            03-Shared-Skills (ใช้ร่วมกันทุกโปรเจกต์)
+                          </option>
+                        ) : (
+                          skillCategories.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {skillCategoryLabels[cat] ?? cat}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                  เงื่อนไขการเรียกใช้ (Trigger Description — บอก AI ว่าต้องหยิบ Skill นี้ขึ้นมาใช้เมื่อผู้ใช้สั่งเรื่องอะไร)
+                </label>
+                <input
+                  type="text"
+                  value={skillForm.description}
+                  onChange={(e) =>
+                    setSkillForm((f) => ({ ...f, description: e.target.value }))
+                  }
+                  placeholder="เช่น ขั้นตอนตั้งค่าและตรวจสอบ VLAN สำรองบนเราเตอร์ RutOS ใช้เมื่อผู้ใช้ต้องการสลับลิงก์สำรองหรือเช็กหน้างาน"
+                  className="h-8 w-full rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex min-h-[190px] flex-1 flex-col">
+                <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                  คู่มือขั้นตอนและโค้ดแม่แบบ (Markdown Body ของ SKILL.md — ห้ามใส่รหัสผ่านหรือข้อมูลลับเฉพาะลูกค้า)
+                </label>
+                <textarea
+                  value={skillForm.content}
+                  onChange={(e) =>
+                    setSkillForm((f) => ({ ...f, content: e.target.value }))
+                  }
+                  placeholder="เขียนขั้นตอนทีละข้อ สูตรคำนวณ หรือโครงสร้างคำสั่งแม่แบบที่นำไปใช้ซ้ำข้ามงานได้..."
+                  className="min-h-[175px] w-full flex-1 resize-y rounded-lg border border-slate-700/80 bg-slate-900/90 p-3 font-mono text-xs leading-relaxed text-slate-100 focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] text-slate-400">
+                  ระบบจะตรวจความปลอดภัย สแกนคีย์ลับ อัปเดตลิงก์ใน 00-Home และกระจายไฟล์เข้า Antigravity, OpenCode, Claude, Codex ให้อัตโนมัติ
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSkillFormMode("closed")}
+                    className="h-8 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs font-medium text-slate-300 hover:text-slate-100"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      saving ||
+                      (skillFormMode === "create" && !skillForm.slug.trim()) ||
+                      !skillForm.description.trim() ||
+                      !skillForm.content.trim()
+                    }
+                    onClick={() => void handleSaveSkillForm()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
+                  >
+                    {saving ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" />
+                    )}
+                    บันทึกเข้าคลัง Skills
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : loading && skills.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center gap-2 text-xs text-slate-400">
+              <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
+              กำลังโหลดคลัง Skills...
+            </div>
+          ) : skills.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-800 bg-slate-950/40 px-4 py-10 text-center">
+              <Wrench className="h-7 w-7 text-amber-400/80" />
+              <p className="text-sm font-semibold text-slate-200">
+                {query || skillScopeFilter || skillCategoryFilter
+                  ? "ไม่พบ Skill ที่ตรงกับตัวกรอง"
+                  : "ยังไม่มี Skill ในคลัง"}
+              </p>
+              <p className="max-w-md text-xs leading-relaxed text-slate-400">
+                กดปุ่ม “สร้าง Skill” ด้านบนเพื่อบันทึกวิธีทำ ขั้นตอนมาตรฐาน หรือโค้ดแม่แบบที่ใช้ซ้ำข้ามหลายงาน
+              </p>
+            </div>
+          ) : (
+            <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden md:grid-cols-12">
+              {/* Left scrollable Skills list */}
+              <div className="flex min-h-0 flex-col gap-1.5 overflow-y-auto pr-1 md:col-span-4">
+                {skills.map((sk) => {
+                  const active = selectedSkill?.id === sk.id;
+                  const catLabel =
+                    sk.scope === "custom"
+                      ? skillCategoryLabels[sk.category] ?? sk.category
+                      : sk.scope === "shared"
+                        ? "Shared · 4 AI"
+                        : `เฉพาะ @${sk.owner_bot}`;
+                  return (
+                    <button
+                      key={sk.id}
+                      type="button"
+                      onClick={() => setSelectedSkillId(sk.id)}
+                      className={`rounded-lg border p-2.5 text-left transition-colors ${
+                        active
+                          ? "border-cyan-500/70 bg-cyan-950/35"
+                          : "border-slate-800/80 bg-slate-950/50 hover:border-slate-700 hover:bg-slate-900/60"
+                      }`}
+                    >
+                      <div className="truncate font-mono text-xs font-bold text-slate-100">
+                        {sk.slug}
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px]">
+                        <span
+                          className={`rounded border px-1.5 py-0.2 font-medium ${
+                            sk.scope === "custom"
+                              ? "border-amber-500/40 bg-amber-950/45 text-amber-200"
+                              : sk.scope === "shared"
+                                ? "border-sky-500/40 bg-sky-950/45 text-sky-200"
+                                : "border-emerald-500/40 bg-emerald-950/45 text-emerald-200"
+                          }`}
+                        >
+                          {catLabel}
+                        </span>
+                        {sk.assigned_bots.length > 0 && (
+                          <span className="rounded bg-slate-800/90 px-1.5 py-0.2 text-cyan-300">
+                            {sk.assigned_bots.length === 1
+                              ? `@${sk.assigned_bots[0]}`
+                              : `${sk.assigned_bots.length} บอท`}
+                          </span>
+                        )}
+                        {sk.extra_files_count > 0 && (
+                          <span className="rounded bg-slate-800/80 px-1.5 py-0.2 text-slate-300">
+                            +{sk.extra_files_count} ไฟล์
+                          </span>
+                        )}
+                      </div>
+                      {sk.description && (
+                        <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-slate-400">
+                          {sk.description}
+                        </p>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Right independent scrollable Skill specification reader */}
+              <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-950/55 md:col-span-8">
+                {selectedSkill && (
+                  <>
+                    <div className="flex shrink-0 flex-wrap items-start justify-between gap-2 border-b border-slate-800/80 bg-slate-900/50 px-3.5 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="font-mono text-sm font-bold text-slate-100">
+                            {selectedSkill.slug}
+                          </h4>
+                          <span
+                            className={`rounded border px-1.5 py-0.2 text-[10.5px] font-semibold ${
+                              selectedSkill.scope === "custom"
+                                ? "border-amber-500/40 bg-amber-950/50 text-amber-200"
+                                : selectedSkill.scope === "shared"
+                                  ? "border-sky-500/40 bg-sky-950/50 text-sky-200"
+                                  : "border-emerald-500/40 bg-emerald-950/50 text-emerald-200"
+                            }`}
+                          >
+                            {selectedSkill.scope === "custom"
+                              ? skillCategoryLabels[selectedSkill.category] ??
+                                selectedSkill.category
+                              : selectedSkill.scope === "shared"
+                                ? "Shared Skill (4 AI)"
+                                : `Bot-Exclusive (@${selectedSkill.owner_bot})`}
+                          </span>
+                        </div>
+
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                          <span className="rounded bg-slate-800 px-1.5 py-0.2 font-mono text-[10.5px] text-slate-300">
+                            {selectedSkill.rel_path}
+                          </span>
+                          {selectedSkill.extra_files_count > 0 && (
+                            <span className="rounded border border-slate-700/80 bg-slate-900 px-1.5 py-0.2 text-[10.5px] text-slate-300">
+                              มีไฟล์สคริปต์/อ้างอิงประกอบ{" "}
+                              {selectedSkill.extra_files_count} ไฟล์
+                            </span>
+                          )}
+                          {selectedSkill.assigned_bots.map((botSlug) => (
+                            <span
+                              key={botSlug}
+                              className="rounded-full bg-cyan-950/55 px-2 py-0.2 text-[10.5px] font-medium text-cyan-300"
+                            >
+                              @{botSlug}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditSkillForm(selectedSkill)}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 text-[11px] font-medium text-slate-200 hover:border-amber-500/60"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          แก้ไข
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyText(
+                              selectedSkill.id,
+                              selectedSkill.slug,
+                              `> เงื่อนไขเรียกใช้: ${selectedSkill.description}\n\n${selectedSkill.content}`
+                            )
+                          }
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 text-[11px] font-medium text-slate-200 hover:border-cyan-500/60"
+                        >
+                          {copiedKey === selectedSkill.id ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-400" />
+                              คัดลอกแล้ว
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              คัดลอก
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingId === selectedSkill.id}
+                          onClick={() => void handleDeleteSkill(selectedSkill)}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 text-[11px] font-medium text-slate-300 hover:border-rose-500/60 hover:text-rose-300 disabled:opacity-40"
+                          title="ลบ Skill นี้ออกจากคลัง"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {selectedSkill.description && (
+                      <div className="shrink-0 border-b border-slate-800/70 bg-amber-950/15 px-4 py-2 text-xs leading-relaxed text-slate-200">
+                        <span className="font-semibold text-amber-300">
+                          เงื่อนไขที่ AI เรียกใช้:{" "}
+                        </span>
+                        <span>{selectedSkill.description}</span>
+                      </div>
+                    )}
+
+                    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+                      {renderMarkdown(selectedSkill.content)}
                     </div>
                   </>
                 )}

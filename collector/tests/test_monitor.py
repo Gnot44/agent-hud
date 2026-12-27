@@ -1382,6 +1382,40 @@ class TestPrivacyChokePoint(unittest.TestCase):
         ).fetchone()
         self.assertEqual(row2, ("working", "core-1"))
 
+    def test_sweep_stale_running_tasks_also_closes_linked_agent_missions_and_steps(self):
+        old_ts = "2026-12-01T00:00:00Z"
+        self.conn.execute(
+            "INSERT INTO agent_tasks (id, title, executor, tool_category, command_payload, status, risk_level, pid, started_at) "
+            "VALUES ('stuck-task-1', 'Build rut956 wiki', 'aiva', 'powershell', '', 'running', 'low', 99991, ?)",
+            (old_ts,),
+        )
+        steps_payload = json.dumps(
+            [{"step": 1, "kind": "synthesize", "actor": "@builder", "status": "running", "summary": "กำลังดำเนินการ..."}]
+        )
+        self.conn.execute(
+            "INSERT INTO agent_missions (id, root_task_id, source_channel, title, lead_target, lead_executor, status, step_label, steps_json, started_at) "
+            "VALUES ('stuck-mission-1', 'stuck-task-1', 'orbit_ui', 'Build rut956 wiki', 'builder', 'aiva', 'running', '@builder กำลังดำเนินการ...', ?, ?)",
+            (steps_payload, old_ts),
+        )
+        self.conn.commit()
+
+        from collector.aiva_monitor import sweep_stale_running_tasks
+
+        swept = sweep_stale_running_tasks(
+            self.conn,
+            aiva_pids=[],
+            stale_seconds=120.0,
+            pid_lookup_fn=lambda _p: None,
+        )
+        self.assertEqual(swept, 1)
+        m_row = self.conn.execute(
+            "SELECT status, finished_at, steps_json FROM agent_missions WHERE id = 'stuck-mission-1'"
+        ).fetchone()
+        self.assertEqual(m_row[0], "failed")
+        self.assertIsNotNone(m_row[1])
+        parsed_steps = json.loads(m_row[2])
+        self.assertEqual(parsed_steps[0]["status"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

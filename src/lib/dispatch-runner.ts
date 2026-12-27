@@ -10,7 +10,12 @@ import {
 } from "./attachments";
 import { isPrivateTarget, redactTaskPayloadForDb } from "./privacy";
 import { resolveProjectPolicy } from "./projects-registry";
-import { parseBotMarkdown, resolveBotsRoot, scanForInjection } from "./bots";
+import {
+  mergeBotSkillsWithExclusive,
+  parseBotMarkdown,
+  resolveBotsRoot,
+  scanForInjection,
+} from "./bots";
 import { scanCommandText } from "./guardrail";
 import { isSafeWorkingDirectory } from "./workspaces";
 import {
@@ -227,12 +232,10 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
     roleArg = "Critic";
   } else if (SLUG_RE.test(target)) {
     botId = target;
+    const botDir = path.join(resolveBotsRoot().root, target);
     let md: string;
     try {
-      md = fs.readFileSync(
-        path.join(resolveBotsRoot().root, target, "bot.md"),
-        "utf-8"
-      );
+      md = fs.readFileSync(path.join(botDir, "bot.md"), "utf-8");
     } catch {
       return {
         status: 404,
@@ -250,9 +253,7 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       parsedBot.front.memory_policy
         ? parsedBot.front.memory_policy
         : "persistent";
-    botSkills = Array.isArray(parsedBot.front.skills)
-      ? parsedBot.front.skills
-      : [];
+    botSkills = mergeBotSkillsWithExclusive(botDir, parsedBot.front.skills);
     botPersona = parsedBot.body || "";
     botLocalOnly = fm.localOnly === true;
     botWorkingDir = fm.workingDir || undefined;
@@ -636,12 +637,17 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   const startedAt = Date.now();
   let outputTail = "";
   let finalized = false;
+  let exitDrainTimer: ReturnType<typeof setTimeout> | null = null;
   let singleHopRecalledNotes: ReturnType<typeof recallWikiNotes>["notes"] = [];
   let singleHopLocalTainted = false;
 
   const finalize = (code: number | null) => {
     if (finalized) return;
     finalized = true;
+    if (exitDrainTimer) {
+      clearTimeout(exitDrainTimer);
+      exitDrainTimer = null;
+    }
     try {
       // Task 3.2: never overwrite a user-initiated killed/rejected status —
       // Force Kill / Deny must win over the process exit code.
@@ -923,6 +929,19 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       } catch {
         // stdin write failed; close/error handler finalizes task
       }
+      child.on("exit", (code) => {
+        // Windows pipe-inheritance guard: background LSP/daemon children spawned by
+        // opencode-cli can hold stdout/stderr handles open after powershell.exe exits,
+        // preventing `close` from firing. Drain 350ms then release pipes & finalize.
+        if (!finalized && !exitDrainTimer) {
+          exitDrainTimer = setTimeout(() => {
+            exitDrainTimer = null;
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            finalize(code);
+          }, 350);
+        }
+      });
       child.on("close", (code) => finalize(code));
       child.on("error", () => finalize(null));
       if (child.pid) {
