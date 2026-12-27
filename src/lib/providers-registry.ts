@@ -23,7 +23,8 @@ import {
 
 export const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
-const LIVE_MODELS_CACHE_TTL_MS = 15_000;
+const LIVE_MODELS_CACHE_TTL_MS = 300_000;
+const LIVE_MODELS_FAIL_COOLDOWN_MS = 60_000;
 
 let liveModelsCache: {
   at: number;
@@ -33,6 +34,17 @@ let liveModelsInflight: Promise<Record<string, string[]>> | null = null;
 
 export function invalidateOpenCodeModelsCache(): void {
   liveModelsCache = null;
+}
+
+export function resolveOpenCodeModelsCacheFile(): string | null {
+  const override = process.env.AGENT_HUD_OPENCODE_MODELS_CACHE?.trim();
+  if (override) {
+    return path.resolve(override);
+  }
+  if (process.env.VITEST) {
+    return null;
+  }
+  return path.join(os.homedir(), ".gemini", "orbit-opencode-models-cache.json");
 }
 
 export interface OrbitProviderEntry {
@@ -867,25 +879,95 @@ function parseOpenCodeModelsLines(raw: string): Record<string, string[]> {
   return out;
 }
 
+function readPersistedOpenCodeModelsCache(): Record<string, string[]> {
+  const cacheFile = resolveOpenCodeModelsCacheFile();
+  if (!cacheFile || !fs.existsSync(cacheFile)) return {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(cacheFile, "utf-8")) as {
+      providers?: Record<string, unknown>;
+    };
+    if (!raw?.providers || typeof raw.providers !== "object") return {};
+    const out: Record<string, string[]> = {};
+    for (const [rawPid, refs] of Object.entries(raw.providers)) {
+      const pid = rawPid.trim().toLowerCase();
+      if (!PROVIDER_ID_RE.test(pid) || !Array.isArray(refs)) continue;
+      const valid: string[] = [];
+      for (const item of refs) {
+        if (typeof item !== "string") continue;
+        const trimmed = item.trim();
+        const slash = trimmed.indexOf("/");
+        if (slash <= 0) continue;
+        const p = trimmed.slice(0, slash).trim().toLowerCase();
+        const m = trimmed.slice(slash + 1).trim();
+        if (p !== pid || !MODEL_ID_RE.test(m)) continue;
+        const normalized = `${pid}/${m}`;
+        if (!valid.includes(normalized)) valid.push(normalized);
+      }
+      if (valid.length > 0) {
+        out[pid] = valid;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedOpenCodeModelsCache(
+  providers: Record<string, string[]>
+): void {
+  const cacheFile = resolveOpenCodeModelsCacheFile();
+  if (!cacheFile || Object.keys(providers).length === 0) return;
+  try {
+    writeTextAtomic(
+      cacheFile,
+      `${JSON.stringify(
+        {
+          version: 1,
+          updated_at: new Date().toISOString(),
+          providers,
+        },
+        null,
+        2
+      )}\n`
+    );
+  } catch {
+    // non-fatal cache write failure
+  }
+}
+
 /**
- * Non-blocking single-flight async probe of `opencode-cli models`.
- * Never blocks the Node.js event loop, eliminating HTTP/1.1 connection-pool
- * starvation when multiple UI surfaces poll `/api/models`.
+ * Non-blocking single-flight async probe of `opencode-cli models` with
+ * progressive warm-up retries (covers OpenCode v2.3+ ~11.5s cold background
+ * service & MCP plugin activation when OpenCode Desktop is closed) plus
+ * non-secret disk cache persistence (`~/.gemini/orbit-opencode-models-cache.json`).
  */
 export async function refreshOpenCodeLiveModelsAsync(
   forceRefresh = false
 ): Promise<Record<string, string[]>> {
   const mockOutput = process.env.AGENT_HUD_OPENCODE_MODELS_OUTPUT;
   if (typeof mockOutput === "string") {
-    return parseOpenCodeModelsLines(mockOutput);
+    const parsed = parseOpenCodeModelsLines(mockOutput);
+    if (Object.keys(parsed).length > 0) {
+      writePersistedOpenCodeModelsCache(parsed);
+      liveModelsCache = { at: Date.now(), providers: parsed };
+      return parsed;
+    }
+    const persisted = readPersistedOpenCodeModelsCache();
+    if (Object.keys(persisted).length > 0) {
+      liveModelsCache = { at: Date.now(), providers: persisted };
+      return persisted;
+    }
+    return {};
   }
   if (process.env.VITEST) {
-    return {};
+    return readPersistedOpenCodeModelsCache();
   }
   const now = Date.now();
   if (
     !forceRefresh &&
     liveModelsCache &&
+    liveModelsCache.at > 0 &&
     now - liveModelsCache.at < LIVE_MODELS_CACHE_TTL_MS
   ) {
     return liveModelsCache.providers;
@@ -894,20 +976,63 @@ export async function refreshOpenCodeLiveModelsAsync(
     return liveModelsInflight;
   }
   const cliPath = resolveOpenCodeCliPath();
-  if (!cliPath) return {};
+  if (!cliPath) {
+    return liveModelsCache?.providers ?? readPersistedOpenCodeModelsCache();
+  }
 
   liveModelsInflight = (async () => {
+    const probeOnce = async (
+      timeoutMs: number
+    ): Promise<Record<string, string[]>> => {
+      try {
+        const { stdout } = await execFileAsync(cliPath, ["models"], {
+          encoding: "utf-8",
+          timeout: timeoutMs,
+          windowsHide: true,
+          cwd: os.homedir(),
+        });
+        return parseOpenCodeModelsLines(stdout);
+      } catch (err) {
+        const maybeStdout =
+          err &&
+          typeof err === "object" &&
+          "stdout" in err &&
+          typeof (err as { stdout?: unknown }).stdout === "string"
+            ? (err as { stdout: string }).stdout
+            : "";
+        return maybeStdout ? parseOpenCodeModelsLines(maybeStdout) : {};
+      }
+    };
+
     try {
-      const { stdout } = await execFileAsync(cliPath, ["models"], {
-        encoding: "utf-8",
-        timeout: 4500,
-        windowsHide: true,
-      });
-      const parsed = parseOpenCodeModelsLines(stdout);
-      liveModelsCache = { at: Date.now(), providers: parsed };
-      return parsed;
-    } catch {
-      return liveModelsCache?.providers ?? {};
+      // Attempt 1 returns in ~0.4s when OpenCode service is warm; if cold,
+      // Attempt 1 wakes the background service (exiting after 5s 503) and
+      // Attempts 2-3 succeed once plugins finish activating (~11-15s).
+      const retryDelaysMs = [2_000, 3_000];
+      let parsed = await probeOnce(20_000);
+      for (const delayMs of retryDelaysMs) {
+        if (Object.keys(parsed).length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        parsed = await probeOnce(15_000);
+      }
+
+      if (Object.keys(parsed).length > 0) {
+        writePersistedOpenCodeModelsCache(parsed);
+        liveModelsCache = { at: Date.now(), providers: parsed };
+        return parsed;
+      }
+
+      const fallback =
+        liveModelsCache && Object.keys(liveModelsCache.providers).length > 0
+          ? liveModelsCache.providers
+          : readPersistedOpenCodeModelsCache();
+      liveModelsCache = {
+        at:
+          Date.now() -
+          (LIVE_MODELS_CACHE_TTL_MS - LIVE_MODELS_FAIL_COOLDOWN_MS),
+        providers: fallback,
+      };
+      return fallback;
     } finally {
       liveModelsInflight = null;
     }
@@ -917,31 +1042,44 @@ export async function refreshOpenCodeLiveModelsAsync(
 }
 
 /**
- * Queries `opencode-cli models` using Stale-While-Revalidate (15s TTL):
- * returns cached models immediately in `<1ms` and triggers a single-flight
- * background async refresh when stale, so synchronous callers never stall
- * the Next.js server thread.
+ * Queries `opencode-cli models` using Stale-While-Revalidate (5-min TTL +
+ * persistent disk cache): returns all cached models immediately in `<1ms`
+ * even on cold restarts while triggering a single-flight background refresh.
  */
 export function discoverOpenCodeLiveModels(
   forceRefresh = false
 ): Record<string, string[]> {
   const mockOutput = process.env.AGENT_HUD_OPENCODE_MODELS_OUTPUT;
   if (typeof mockOutput === "string") {
-    return parseOpenCodeModelsLines(mockOutput);
+    const parsed = parseOpenCodeModelsLines(mockOutput);
+    if (Object.keys(parsed).length > 0) return parsed;
+    return readPersistedOpenCodeModelsCache();
   }
-  // Keep Vitest hermetic unless AGENT_HUD_OPENCODE_MODELS_OUTPUT is set
-  if (process.env.VITEST) {
+  // Keep Vitest hermetic unless AGENT_HUD_OPENCODE_MODELS_CACHE is explicitly set
+  if (
+    process.env.VITEST &&
+    !process.env.AGENT_HUD_OPENCODE_MODELS_CACHE?.trim()
+  ) {
     return {};
+  }
+  if (!liveModelsCache) {
+    const persisted = readPersistedOpenCodeModelsCache();
+    if (Object.keys(persisted).length > 0) {
+      liveModelsCache = { at: 0, providers: persisted };
+    }
   }
   const now = Date.now();
   if (
     !forceRefresh &&
     liveModelsCache &&
+    liveModelsCache.at > 0 &&
     now - liveModelsCache.at < LIVE_MODELS_CACHE_TTL_MS
   ) {
     return liveModelsCache.providers;
   }
-  void refreshOpenCodeLiveModelsAsync(forceRefresh);
+  if (!process.env.VITEST) {
+    void refreshOpenCodeLiveModelsAsync(forceRefresh);
+  }
   return liveModelsCache?.providers ?? {};
 }
 

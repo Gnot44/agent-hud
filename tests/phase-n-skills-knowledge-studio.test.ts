@@ -776,4 +776,60 @@ describe("Phase N — Knowledge Studio Skills Sub-Tab & Vault Sync Gate (/api/sk
       invalidateOpenCodeModelsCache();
     }
   });
+
+  it("persists discovered OpenCode CLI models to disk cache so cold boots still display all 30+ provider models immediately", async () => {
+    const {
+      invalidateOpenCodeModelsCache,
+      readOpenCodeAndOrbitCatalog,
+      refreshOpenCodeLiveModelsAsync,
+    } = await import("../src/lib/providers-registry");
+
+    const prevCacheFile = process.env.AGENT_HUD_OPENCODE_MODELS_CACHE;
+    const prevOcOut = process.env.AGENT_HUD_OPENCODE_MODELS_OUTPUT;
+    const prevOcCfg = process.env.AGENT_HUD_OPENCODE_CONFIG;
+    const prevProv = process.env.AGENT_HUD_PROVIDERS_FILE;
+
+    try {
+      const cacheFile = path.join(tmpRoot, "opencode-models-cache.json");
+      process.env.AGENT_HUD_OPENCODE_MODELS_CACHE = cacheFile;
+      process.env.AGENT_HUD_OPENCODE_CONFIG = path.join(tmpRoot, "empty-oc.json");
+      process.env.AGENT_HUD_PROVIDERS_FILE = path.join(tmpRoot, "empty-prov.json");
+      process.env.AGENT_HUD_OPENCODE_MODELS_OUTPUT = [
+        "google/gemini-2.5-pro",
+        "google/gemini-2.5-flash",
+        "google/gemini-3-flash-preview",
+        "opencode/big-pickle",
+        "opencode/deepseek-v4.1-flash-free",
+      ].join("\n");
+      invalidateOpenCodeModelsCache();
+
+      await refreshOpenCodeLiveModelsAsync(true);
+      expect(fs.existsSync(cacheFile)).toBe(true);
+
+      // Simulate cold boot where CLI output is temporarily empty before service activation
+      process.env.AGENT_HUD_OPENCODE_MODELS_OUTPUT = "";
+      invalidateOpenCodeModelsCache();
+
+      const cat = readOpenCodeAndOrbitCatalog();
+      expect(cat.opencodeLiveProviders.google).toEqual([
+        "google/gemini-2.5-pro",
+        "google/gemini-2.5-flash",
+        "google/gemini-3-flash-preview",
+      ]);
+      expect(cat.opencodeLiveProviders.opencode).toEqual([
+        "opencode/big-pickle",
+        "opencode/deepseek-v4.1-flash-free",
+      ]);
+    } finally {
+      const restore = (k: string, v: string | undefined) => {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      };
+      restore("AGENT_HUD_OPENCODE_MODELS_CACHE", prevCacheFile);
+      restore("AGENT_HUD_OPENCODE_MODELS_OUTPUT", prevOcOut);
+      restore("AGENT_HUD_OPENCODE_CONFIG", prevOcCfg);
+      restore("AGENT_HUD_PROVIDERS_FILE", prevProv);
+      invalidateOpenCodeModelsCache();
+    }
+  });
 });
