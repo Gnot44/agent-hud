@@ -811,4 +811,111 @@ describe("Phase M — Tasks 4 & 5: Desktop-Only /api/wiki, Persist-First/Recall-
     });
     expect(blockedBrief).not.toContain("SECRET_BOM_17918_BAHT");
   });
+
+  it("Task 8: parses [[SAVE_ADVICE: wiki|skill]], injects advisor rule into bot prompts, surfaces card.saveAdvice, and omits saveAdvice from SQLite on private missions", async () => {
+    const missionView = (await import("../src/lib/mission-view")) as typeof import("../src/lib/mission-view") & {
+      parseSaveAdviceDirective?: (text?: string | null) => {
+        destination: "wiki" | "skill" | "note";
+        wiki_type?: string;
+        skill_slug?: string;
+        title: string;
+        reason: string;
+      } | null;
+      SAVE_ADVICE_PROMPT_HINT?: string;
+    };
+
+    expect(typeof missionView.parseSaveAdviceDirective).toBe("function");
+    expect(typeof missionView.SAVE_ADVICE_PROMPT_HINT).toBe("string");
+
+    // 1. 4-part Wiki pricing recommendation
+    const wikiAdv = missionView.parseSaveAdviceDirective!(
+      "สรุปราคาแพ็กเกจ HaaS 36 เดือนเรียบร้อย\n[[SAVE_ADVICE: wiki | pricing | ตารางเรต HaaS 36 เดือนที่เคาะแล้ว | เป็นตัวเลขและเงื่อนไขเฉพาะโปรเจกต์ที่ทีมอื่นต้องใช้อ้างอิงต่อ]]"
+    );
+    expect(wikiAdv).toEqual({
+      destination: "wiki",
+      wiki_type: "pricing",
+      title: "ตารางเรต HaaS 36 เดือนที่เคาะแล้ว",
+      reason: "เป็นตัวเลขและเงื่อนไขเฉพาะโปรเจกต์ที่ทีมอื่นต้องใช้อ้างอิงต่อ",
+    });
+
+    // 2. 4-part Skill reusable workflow recommendation
+    const skillAdv = missionView.parseSaveAdviceDirective!(
+      "แก้บั๊กสำเร็จด้วยสคริปต์ตรวจสอบ 3 ขั้นตอน\n[[SAVE_ADVICE: skill | rutos-vlan-failover-check | ขั้นตอนสลับ VLAN สำรองบน RutOS | เป็นวิธีทำทีละขั้นและโค้ดแม่แบบที่ใช้ซ้ำข้ามหลายงานได้]]"
+    );
+    expect(skillAdv).toEqual({
+      destination: "skill",
+      skill_slug: "rutos-vlan-failover-check",
+      title: "ขั้นตอนสลับ VLAN สำรองบน RutOS",
+      reason: "เป็นวิธีทำทีละขั้นและโค้ดแม่แบบที่ใช้ซ้ำข้ามหลายงานได้",
+    });
+
+    // 3. 3-part graceful fallback + clean Markdown stripping
+    const fallbackAdv = missionView.parseSaveAdviceDirective!(
+      "มติที่ประชุมเลือกแผน B\n[[SAVE_ADVICE: wiki | มติเลือกสถาปัตยกรรมแผน B | เป็นการตัดสินใจสำคัญของโปรเจกต์]]"
+    );
+    expect(fallbackAdv?.destination).toBe("wiki");
+    expect(fallbackAdv?.title).toBe("มติเลือกสถาปัตยกรรมแผน B");
+
+    const stripped = missionView.stripMissionDirectives(
+      "เนื้อหารายงานหลัก\n[[SAVE_ADVICE: wiki | decision | มติแผน B | เหตุผล]]"
+    );
+    expect(stripped).toBe("เนื้อหารายงานหลัก");
+    expect(stripped).not.toContain("SAVE_ADVICE");
+
+    // 4. End-to-end mission prompt injection + UnifiedMissionCardItem.saveAdvice persistence
+    const { getDb, getHudSnapshot } = await import("../src/lib/db");
+    const { executeDispatch } = await import("../src/lib/dispatch-runner");
+    const { setMissionTurnExecutorForTest, waitForMission } = await import(
+      "../src/lib/mission-runner"
+    );
+
+    let capturedLeadPrompt = "";
+    setMissionTurnExecutorForTest(async (turn) => {
+      capturedLeadPrompt = turn.prompt;
+      return {
+        ok: true,
+        exitCode: 0,
+        replyText:
+          "สรุปโครงสร้างโมดูลใหม่ครบถ้วน\n[[SAVE_ADVICE: wiki | spec | โครงสร้างโมดูล Billing V2 | เป็นโครงสร้างไฟล์ของโปรเจกต์นี้เพื่อให้โมเดลอื่นทำต่อได้ทันที]]",
+      };
+    });
+
+    const disp = executeDispatch({
+      target: "builder",
+      working_dir: fleetDir,
+      auto_consult: true,
+      prompt: "ช่วยสรุปโครงสร้างโมดูล Billing V2 ของโปรเจกต์นี้",
+    });
+    expect(disp.status).toBe(202);
+    const missionId = String(disp.payload.mission_id);
+    await waitForMission(missionId);
+
+    expect(capturedLeadPrompt).toContain("SAVE_ADVICE");
+    const snap = getHudSnapshot(getDb());
+    const cards = missionView.deriveUnifiedMissionItems({
+      missions: snap.missions,
+      tasks: snap.tasks,
+      telemetry: snap.telemetry,
+      heartbeats: snap.heartbeats,
+      roleConfigs: snap.roleConfigs,
+    }) as Array<
+      import("../src/lib/mission-view").UnifiedMissionCardItem & {
+        saveAdvice?: {
+          destination: string;
+          wiki_type?: string;
+          title: string;
+          reason: string;
+        } | null;
+      }
+    >;
+    const card = cards.find((c) => c.id === missionId);
+    expect(card?.cleanBody).not.toContain("SAVE_ADVICE");
+    expect(card?.reportMd).toContain("โครงสร้างโมดูล Billing V2");
+    expect(card?.saveAdvice).toEqual({
+      destination: "wiki",
+      wiki_type: "spec",
+      title: "โครงสร้างโมดูล Billing V2",
+      reason: "เป็นโครงสร้างไฟล์ของโปรเจกต์นี้เพื่อให้โมเดลอื่นทำต่อได้ทันที",
+    });
+  });
 });

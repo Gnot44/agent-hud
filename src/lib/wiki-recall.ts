@@ -172,7 +172,7 @@ function scrubLocalOnlyLinksForCloud(
 
 function sanitizeRecalledBody(rawBody: string): string | null {
   const withoutDirectives = stripMissionDirectives(rawBody || "")
-    .replace(/\[\[\s*(?:CONSULT|NEXT_STEP)\s*:[\s\S]*?\]\]/gi, "")
+    .replace(/\[\[\s*(?:CONSULT|NEXT_STEP|SAVE_ADVICE)\s*:[\s\S]*?\]\]/gi, "")
     .trim();
   if (!withoutDirectives) return null;
   if (scanForInjection(withoutDirectives).length > 0) {

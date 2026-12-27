@@ -606,6 +606,9 @@ export function MissionBoardWorkspace({
     allTargets: string[];
   } | null>(null);
   const [copiedPmId, setCopiedPmId] = useState<string | null>(null);
+  const [copiedSkillAdviceId, setCopiedSkillAdviceId] = useState<string | null>(
+    null
+  );
   const [saveNoteOpen, setSaveNoteOpen] = useState(false);
   const [captureMode, setCaptureMode] = useState<"note" | "wiki">("note");
   const [noteTitle, setNoteTitle] = useState("");
@@ -3072,6 +3075,190 @@ export function MissionBoardWorkspace({
                   />
                 </article>
               )}
+
+              {/* Smart Knowledge Capture Advisor (Skill vs Second Brain Wiki vs Note) */}
+              {!selectedMission.isPrivate &&
+                selectedMission.status === "completed" &&
+                selectedMission.saveAdvice && (() => {
+                  const adv = selectedMission.saveAdvice;
+                  const wikiTypeLabels: Record<string, string> = {
+                    pricing: "ราคา & ต้นทุน",
+                    fact: "ข้อเท็จจริงสินค้า",
+                    decision: "มติการตัดสินใจ",
+                    spec: "โครงสร้าง & สเปกเทคนิค",
+                    competitor: "ข้อมูลคู่แข่ง",
+                    playbook: "แนวทางปฏิบัติ",
+                  };
+                  const validWikiTypes = new Set<WikiNoteType>([
+                    "fact",
+                    "decision",
+                    "pricing",
+                    "spec",
+                    "competitor",
+                    "playbook",
+                  ]);
+                  const resolvedWikiType: WikiNoteType =
+                    adv.wiki_type &&
+                    validWikiTypes.has(adv.wiki_type as WikiNoteType)
+                      ? (adv.wiki_type as WikiNoteType)
+                      : "fact";
+                  const targetProj = (
+                    selectedMission.projectName ||
+                    (workingDir
+                      ? workingDir.split(/[\\/]+/).filter(Boolean).pop()
+                      : "") ||
+                    "shared"
+                  )
+                    .trim()
+                    .toLowerCase();
+
+                  return (
+                    <div
+                      className={`mt-2.5 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-xs ${
+                        adv.destination === "skill"
+                          ? "border-amber-500/40 bg-amber-950/25 text-amber-100"
+                          : adv.destination === "note"
+                            ? "border-violet-500/40 bg-violet-950/25 text-violet-100"
+                            : "border-cyan-500/40 bg-cyan-950/25 text-cyan-100"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 leading-relaxed">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {adv.destination === "skill" ? (
+                            <FileText className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                          ) : adv.destination === "note" ? (
+                            <Bookmark className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+                          ) : (
+                            <Brain className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                          )}
+                          <span className="font-semibold">
+                            {adv.destination === "skill"
+                              ? `คำแนะนำจากบอท: ควรสกัดเป็น Skill ใช้ซ้ำ${adv.skill_slug ? ` (${adv.skill_slug})` : ""}`
+                              : adv.destination === "note"
+                                ? "คำแนะนำจากบอท: ควรเก็บเป็น Note ไว้อ่านทบทวน"
+                                : `คำแนะนำจากบอท: ควรบันทึกลงสมองที่ 2 (Wiki · ${wikiTypeLabels[resolvedWikiType] ?? resolvedWikiType})`}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-slate-200">
+                          <span className="font-medium">{adv.title}</span>
+                          {adv.reason ? (
+                            <span className="text-slate-400">
+                              {" "}
+                              — {adv.reason}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {adv.destination === "skill" ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const slug =
+                                  adv.skill_slug || "reusable-workflow-skill";
+                                const promptForPm = [
+                                  `ช่วยสกัดวิธีทำและขั้นตอนจากผลลัพธ์นี้เป็น Skill ถาวรชื่อ "${slug}" (${adv.title}) ลงใน ai-knowledge-vault พร้อมอัปเดตหน้า 00-Home และซิงก์เข้าทั้ง 4 AI ตาม Global Rule 4:`,
+                                  "",
+                                  selectedMission.cleanBody.trim(),
+                                ].join("\n");
+                                try {
+                                  await navigator.clipboard.writeText(
+                                    promptForPm
+                                  );
+                                  setCopiedSkillAdviceId(selectedMission.id);
+                                  setTimeout(
+                                    () =>
+                                      setCopiedSkillAdviceId((prev) =>
+                                        prev === selectedMission.id
+                                          ? null
+                                          : prev
+                                      ),
+                                    2500
+                                  );
+                                } catch {
+                                  // clipboard blocked
+                                }
+                              }}
+                              className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-500/55 bg-amber-950/60 px-2.5 text-[11.5px] font-semibold text-amber-200 hover:bg-amber-900/60"
+                              title="คัดลอกคำสั่งพร้อมเนื้อหาไปวางให้ Antigravity (PM/Chief) สร้างเป็น Skill ถาวรใน Vault"
+                            >
+                              {copiedSkillAdviceId === selectedMission.id ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-400" />
+                                  คัดลอกคำสั่งสร้าง Skill แล้ว
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" />
+                                  คัดลอกส่ง Anti สร้าง Skill
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const slug =
+                                  adv.skill_slug || "reusable-workflow-skill";
+                                setDispatchTarget("chief");
+                                syncWorkspaceForBot("chief");
+                                setDispatchInput(
+                                  `ช่วยร่างโครงสร้าง Skill ถาวรชื่อ "${slug}" (${adv.title}) จากผลลัพธ์ของ ${selectedMission.leadDisplay}:\n\n${selectedMission.cleanBody.slice(0, 900)}`
+                                );
+                                textareaRef.current?.focus();
+                              }}
+                              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 bg-slate-900/90 px-2.5 text-[11.5px] font-medium text-slate-200 hover:border-amber-500/50"
+                            >
+                              ส่งต่อ AIVA Chief
+                              <ArrowUpRight className="h-3 w-3" />
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextMode =
+                                adv.destination === "note" ? "note" : "wiki";
+                              setCaptureMode(nextMode);
+                              setNoteTitle(adv.title);
+                              setNoteTags(
+                                [targetProj, resolvedWikiType]
+                                  .filter((x) => x && x !== "shared")
+                                  .join(", ")
+                              );
+                              if (nextMode === "wiki") {
+                                setWikiProject(targetProj || "shared");
+                                setWikiType(resolvedWikiType);
+                                setWikiStatus("verified");
+                                setWikiPrivacy("local_only");
+                                setWikiConfirmCloud(false);
+                              }
+                              setSaveNoteOpen(true);
+                            }}
+                            className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-semibold text-white transition-colors ${
+                              adv.destination === "note"
+                                ? "bg-violet-600 hover:bg-violet-500"
+                                : "bg-cyan-600 hover:bg-cyan-500"
+                            }`}
+                          >
+                            {adv.destination === "note" ? (
+                              <>
+                                <Bookmark className="h-3 w-3" />
+                                เปิดบันทึกเป็น Note
+                              </>
+                            ) : (
+                              <>
+                                <Brain className="h-3 w-3" />
+                                เปิดบันทึกลง Wiki 1 คลิก
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
 
               {/* Recommended Next Steps (Multi-Department Human-Gated Handoff + PM/Chief Copy) */}
               {!selectedMission.isPrivate &&

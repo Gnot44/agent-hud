@@ -27,9 +27,12 @@ import {
   storeEphemeralReply,
 } from "./direct-api-runner";
 import {
+  SAVE_ADVICE_PROMPT_HINT,
   compileMissionMarkdownReport,
+  formatSaveAdviceMarkdownCallout,
   parseConsultDirective,
   parseNextStepDirectives,
+  parseSaveAdviceDirective,
   stripMissionDirectives,
 } from "./mission-view";
 import { recallWikiNotes } from "./wiki-recall";
@@ -924,9 +927,10 @@ export function startAutonomousMission(params: StartAutonomousMissionParams): vo
         effectiveUserPrompt,
         "",
         `[ระบบประสานงานอัตโนมัติ: หากต้องค้นข้อเท็จจริงจากโค้ด/เอกสารในโปรเจกต์ก่อนตอบ (ห้ามเดาเอง) ให้ตอบรอบนี้เฉพาะบรรทัด [[CONSULT: @qa | คำถาม]] (ปรึกษาได้: ${consultantShort})${nextShort}]`,
+        SAVE_ADVICE_PROMPT_HINT,
       ].join("\n");
     } else {
-      currentLeadPrompt = effectiveUserPrompt;
+      currentLeadPrompt = `${effectiveUserPrompt}\n\n${SAVE_ADVICE_PROMPT_HINT}`;
     }
 
     let finalReplyText = "";
@@ -1225,6 +1229,7 @@ export function startAutonomousMission(params: StartAutonomousMissionParams): vo
             ? "หากข้อมูลข้อเท็จจริงด้านบนเพียงพอแล้ว กรุณาดำเนินการค้นคว้าตลาด/วิเคราะห์เพิ่มเติม (ผ่าน Web/MCP ถ้าจำเป็น) แล้วเขียนรายงานคำตอบฉบับสมบูรณ์เป็น Markdown ที่อ่านง่าย ชัดเจน แบ่งหัวข้อเป็นระบบ (ห้ามออก [[CONSULT:...]] ซ้ำคำถามเดิม)"
             : "ครบจำนวนรอบการปรึกษาข้อมูลแล้ว กรุณานำข้อเท็จจริงทั้งหมดด้านบนมาวิเคราะห์และเขียนรายงานคำตอบฉบับสมบูรณ์เป็น Markdown ทันที (ห้ามออก [[CONSULT:...]] เพิ่มอีก)",
           nextHint,
+          SAVE_ADVICE_PROMPT_HINT,
         ]
           .filter(Boolean)
           .join("\n");
@@ -1233,14 +1238,26 @@ export function startAutonomousMission(params: StartAutonomousMissionParams): vo
       // Finalize root task + telemetry + compiled Markdown report
       const nowIso = new Date().toISOString();
       const totalDurationMs = Date.now() - startedAtMs;
+      const parsedSaveAdvice = parseSaveAdviceDirective(finalReplyText);
       const cleanFinalBody = stripMissionDirectives(finalReplyText) || finalReplyText;
+      if (!params.isPrivate && parsedSaveAdvice && steps.length > 0) {
+        const lastIdx = steps.length - 1;
+        steps[lastIdx] = {
+          ...steps[lastIdx],
+          save_advice: parsedSaveAdvice,
+        };
+      }
       if (params.isPrivate && cleanFinalBody.trim()) {
+        const ramCallout = formatSaveAdviceMarkdownCallout(parsedSaveAdvice);
+        const ramText = ramCallout
+          ? `${cleanFinalBody}\n\n---\n\n${ramCallout}`
+          : cleanFinalBody;
         storeEphemeralReply({
           taskId: params.rootTaskId,
           botId: params.botId,
           executor: params.executor,
           model: params.effectiveModel,
-          text: cleanFinalBody,
+          text: ramText,
           capabilityNote:
             "🔒 Local-Only Ephemeral RAM Buffer (ไม่บันทึกลงฐานข้อมูล SQLite)",
         });
@@ -1271,6 +1288,7 @@ export function startAutonomousMission(params: StartAutonomousMissionParams): vo
             finalBody: cleanFinalBody,
             steps,
             nextHandoffs,
+            saveAdvice: parsedSaveAdvice,
             isPrivate: params.isPrivate,
           });
 

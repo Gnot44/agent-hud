@@ -148,6 +148,18 @@ export interface WikiRecalledNoteMeta {
   hop: 0 | 1;
 }
 
+export type SaveAdviceDestination = "wiki" | "skill" | "note";
+
+export interface MissionSaveAdvice {
+  destination: SaveAdviceDestination;
+  /** For `wiki`: one of `fact | decision | pricing | spec | competitor | playbook`. */
+  wiki_type?: string;
+  /** For `skill`: suggested kebab-case skill slug. */
+  skill_slug?: string;
+  title: string;
+  reason: string;
+}
+
 export interface MissionTrailStep {
   step: number;
   kind: "lead_plan" | "consult" | "synthesize" | "ide_rollup";
@@ -160,6 +172,7 @@ export interface MissionTrailStep {
   recalled_notes?: WikiRecalledNoteMeta[];
   recalled_count?: number;
   local_tainted?: boolean;
+  save_advice?: MissionSaveAdvice | null;
   started_at?: string;
   finished_at?: string | null;
 }

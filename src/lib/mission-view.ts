@@ -10,10 +10,17 @@ import type {
   AgentTelemetry,
   MissionLifecycleStatus,
   MissionNextHandoff,
+  MissionSaveAdvice,
   MissionSourceChannel,
   MissionTrailStep,
+  SaveAdviceDestination,
   WikiRecalledNoteMeta,
 } from "./types";
+
+export const SAVE_ADVICE_PROMPT_HINT =
+  "[กติกาแนะนำการเก็บความรู้ท้ายคำตอบ (ใส่เฉพาะเมื่องานนี้ได้ข้อสรุป/สูตร/โครงสร้าง/วิธีทำที่มีประโยชน์ต่อโปรเจกต์; หากเป็นคำทักทายหรือเช็กสถานะทั่วไปไม่ต้องใส่): " +
+  "ถ้าเป็น 'วิธีทำ/ขั้นตอน/โค้ดแม่แบบที่ใช้ซ้ำหลายงาน' ให้ต่อท้ายบรรทัดสุดท้ายด้วย [[SAVE_ADVICE: skill | <slug-ภาษาอังกฤษ> | <ชื่อ Skill> | <เหตุผลสั้นๆ>]] • " +
+  "ถ้าเป็น 'ข้อมูลของโปรเจกต์นี้/ตัวเลขที่เคาะแล้ว/โครงสร้างไฟล์/การตัดสินใจทางธุรกิจ' ให้ต่อท้ายด้วย [[SAVE_ADVICE: wiki | <fact|decision|pricing|spec|competitor|playbook> | <หัวข้อที่ควรจำ> | <เหตุผลสั้นๆ>]]]";
 
 export interface ParsedConsultDirective {
   target: string;
@@ -24,6 +31,184 @@ const CONSULT_RE =
   /\[\[\s*CONSULT\s*:\s*@?([a-zA-Z0-9][a-zA-Z0-9_-]{0,48})\s*\|\s*([\s\S]+?)\s*\]\]/i;
 const NEXT_STEP_GLOBAL_RE =
   /\[\[\s*NEXT_STEP\s*:\s*@?([a-zA-Z0-9][a-zA-Z0-9_-]{0,48})\s*\|\s*([\s\S]+?)\s*\]\]/gi;
+const SAVE_ADVICE_GLOBAL_RE =
+  /\[\[\s*SAVE_ADVICE\s*:\s*([\s\S]+?)\s*\]\]/gi;
+
+const VALID_ADVICE_WIKI_TYPES = new Set([
+  "fact",
+  "decision",
+  "pricing",
+  "spec",
+  "competitor",
+  "playbook",
+]);
+
+function inferAdviceWikiType(hintText: string): string {
+  const s = hintText.toLowerCase();
+  if (/ราคา|ต้นทุน|แพ็กเกจ|แพ็คเกจ|ส่วนลด|กำไร|bom|haas|capex|tco|gm|pricing/.test(s)) {
+    return "pricing";
+  }
+  if (/มติ|ตัดสินใจ|อนุมัติ|เลือกแผน|ตกลง|decision/.test(s)) return "decision";
+  if (/คู่แข่ง|เปรียบเทียบตลาด|competitor|benchmark/.test(s)) return "competitor";
+  if (/โครงสร้าง|สถาปัตยกรรม|สเปก|schema|api|architecture|spec/.test(s)) return "spec";
+  if (/ขั้นตอน|คู่มือ|แนวทาง|กฎ|playbook/.test(s)) return "playbook";
+  return "fact";
+}
+
+function slugifySkillSuggestion(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return cleaned.length >= 3 ? cleaned : "reusable-workflow-skill";
+}
+
+/**
+ * Extracts a structured `[[SAVE_ADVICE: wiki|skill|note | ...]]` recommendation
+ * emitted at the end of a bot's reply.
+ */
+export function parseSaveAdviceDirective(
+  text?: string | null
+): MissionSaveAdvice | null {
+  if (!text || typeof text !== "string") return null;
+  let lastInner: string | null = null;
+  let m: RegExpExecArray | null;
+  SAVE_ADVICE_GLOBAL_RE.lastIndex = 0;
+  while ((m = SAVE_ADVICE_GLOBAL_RE.exec(text)) !== null) {
+    if (m[1]?.trim()) lastInner = m[1].trim();
+  }
+  if (!lastInner) return null;
+
+  const parts = lastInner
+    .split("|")
+    .map((p) => p.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  if (parts.length < 2) return null;
+
+  const rawDest = parts[0].toLowerCase().replace(/[\s_-]+/g, "");
+  let destination: SaveAdviceDestination;
+  if (
+    rawDest === "skill" ||
+    rawDest === "skills" ||
+    rawDest.includes("สกิล")
+  ) {
+    destination = "skill";
+  } else if (
+    rawDest === "note" ||
+    rawDest === "savednote" ||
+    rawDest === "bookmark"
+  ) {
+    destination = "note";
+  } else if (
+    rawDest === "wiki" ||
+    rawDest === "secondbrain" ||
+    rawDest.includes("สมอง") ||
+    rawDest.includes("ความรู้")
+  ) {
+    destination = "wiki";
+  } else {
+    return null;
+  }
+
+  if (destination === "wiki") {
+    if (parts.length >= 4) {
+      const sub = parts[1].toLowerCase();
+      const title = parts[2];
+      const reason = parts.slice(3).join(" · ");
+      if (!title) return null;
+      const wikiType = VALID_ADVICE_WIKI_TYPES.has(sub)
+        ? sub
+        : inferAdviceWikiType(`${parts[1]} ${title} ${reason}`);
+      return {
+        destination: "wiki",
+        wiki_type: wikiType,
+        title,
+        reason: reason || "ข้อมูลสำคัญของโปรเจกต์เพื่อให้บอทจำและทำต่อได้ทันที",
+      };
+    }
+    if (parts.length === 3) {
+      const secondLow = parts[1].toLowerCase();
+      if (VALID_ADVICE_WIKI_TYPES.has(secondLow)) {
+        return {
+          destination: "wiki",
+          wiki_type: secondLow,
+          title: parts[2],
+          reason: "ข้อมูลสำคัญของโปรเจกต์เพื่อให้บอทจำและทำต่อได้ทันที",
+        };
+      }
+      return {
+        destination: "wiki",
+        wiki_type: inferAdviceWikiType(`${parts[1]} ${parts[2]}`),
+        title: parts[1],
+        reason: parts[2],
+      };
+    }
+    return {
+      destination: "wiki",
+      wiki_type: inferAdviceWikiType(parts[1]),
+      title: parts[1],
+      reason: "ข้อมูลสำคัญของโปรเจกต์เพื่อให้บอทจำและทำต่อได้ทันที",
+    };
+  }
+
+  if (destination === "skill") {
+    if (parts.length >= 4) {
+      return {
+        destination: "skill",
+        skill_slug: slugifySkillSuggestion(parts[1]),
+        title: parts[2],
+        reason: parts.slice(3).join(" · "),
+      };
+    }
+    if (parts.length === 3) {
+      const looksLikeSlug = /^[a-z0-9][a-z0-9_-]{2,48}$/i.test(parts[1]);
+      return {
+        destination: "skill",
+        skill_slug: slugifySkillSuggestion(parts[1]),
+        title: looksLikeSlug ? parts[2] : parts[1],
+        reason: looksLikeSlug
+          ? "เป็นวิธีทำทีละขั้นหรือแม่แบบที่ใช้ซ้ำข้ามหลายงานได้"
+          : parts[2],
+      };
+    }
+    return {
+      destination: "skill",
+      skill_slug: slugifySkillSuggestion(parts[1]),
+      title: parts[1],
+      reason: "เป็นวิธีทำทีละขั้นหรือแม่แบบที่ใช้ซ้ำข้ามหลายงานได้",
+    };
+  }
+
+  // destination === "note"
+  const noteTitle = parts.length >= 4 ? parts[2] : parts[1];
+  const noteReason =
+    parts.length >= 4
+      ? parts.slice(3).join(" · ")
+      : parts[2] || "เก็บเป็นบทความไว้อ่านทบทวนบนมือถือ";
+  return {
+    destination: "note",
+    title: noteTitle,
+    reason: noteReason,
+  };
+}
+
+/** Formats a 1-line human-readable Thai callout for RAM-only ephemeral views. */
+export function formatSaveAdviceMarkdownCallout(
+  advice?: MissionSaveAdvice | null
+): string {
+  if (!advice) return "";
+  if (advice.destination === "skill") {
+    const slugTag = advice.skill_slug ? ` (\`${advice.skill_slug}\`)` : "";
+    return `> 💡 **บอทแนะนำให้บันทึกเป็น Skill ใช้ซ้ำ${slugTag}:** **${advice.title}** — ${advice.reason}`;
+  }
+  if (advice.destination === "note") {
+    return `> 💡 **บอทแนะนำให้เก็บเป็น Note ไว้อ่านเอง:** **${advice.title}** — ${advice.reason}`;
+  }
+  const typeTag = advice.wiki_type ? ` (หมวด \`${advice.wiki_type}\`)` : "";
+  return `> 💡 **บอทแนะนำให้บันทึกลงสมองที่ 2 Wiki${typeTag}:** **${advice.title}** — ${advice.reason}`;
+}
 
 /** Extracts the first `[[CONSULT: @<target> | <question>]]` block emitted by a Lead Bot. */
 export function parseConsultDirective(text?: string | null): ParsedConsultDirective | null {
@@ -54,12 +239,13 @@ export function parseNextStepDirectives(text?: string | null): MissionNextHandof
   return out;
 }
 
-/** Removes raw `[[CONSULT:...]]` and `[[NEXT_STEP:...]]` protocol tags from display prose. */
+/** Removes raw `[[CONSULT:...]]`, `[[NEXT_STEP:...]]`, and `[[SAVE_ADVICE:...]]` protocol tags from display prose. */
 export function stripMissionDirectives(text?: string | null): string {
   if (!text || typeof text !== "string") return "";
   return text
     .replace(/\[\[\s*CONSULT\s*:[\s\S]*?\]\]/gi, "")
     .replace(/\[\[\s*NEXT_STEP\s*:[\s\S]*?\]\]/gi, "")
+    .replace(/\[\[\s*SAVE_ADVICE\s*:[\s\S]*?\]\]/gi, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -82,6 +268,7 @@ export function compileMissionMarkdownReport(input: {
   finalBody: string;
   steps: MissionTrailStep[];
   nextHandoffs: MissionNextHandoff[];
+  saveAdvice?: MissionSaveAdvice | null;
   isPrivate?: boolean;
 }): string {
   if (input.isPrivate) return "";
@@ -164,6 +351,28 @@ export function compileMissionMarkdownReport(input: {
     lines.push("");
   }
 
+  const resolvedAdvice =
+    input.saveAdvice ??
+    [...input.steps].reverse().find((s) => s.save_advice)?.save_advice ??
+    parseSaveAdviceDirective(input.finalBody);
+  if (resolvedAdvice) {
+    lines.push("## คำแนะนำการบันทึกความรู้ (Knowledge Capture Recommendation)", "");
+    if (resolvedAdvice.destination === "skill") {
+      lines.push(
+        `- **แนะนำสกัดเป็น Skill ใช้ซ้ำ${resolvedAdvice.skill_slug ? ` (\`${resolvedAdvice.skill_slug}\`)` : ""}:** ${resolvedAdvice.title} — ${resolvedAdvice.reason}`
+      );
+    } else if (resolvedAdvice.destination === "note") {
+      lines.push(
+        `- **แนะนำเก็บเป็น Note อ่านทบทวน:** ${resolvedAdvice.title} — ${resolvedAdvice.reason}`
+      );
+    } else {
+      lines.push(
+        `- **แนะนำบันทึกลงสมองที่ 2 (Wiki${resolvedAdvice.wiki_type ? ` · หมวด \`${resolvedAdvice.wiki_type}\`` : ""}):** ${resolvedAdvice.title} — ${resolvedAdvice.reason}`
+      );
+    }
+    lines.push("");
+  }
+
   return lines.join("\n").trim() + "\n";
 }
 
@@ -205,6 +414,7 @@ export interface UnifiedMissionCardItem {
   recalledNotes?: WikiRecalledNoteMeta[];
   recalledCount?: number;
   localTainted?: boolean;
+  saveAdvice?: MissionSaveAdvice | null;
 }
 
 const BOOKKEEPING_TITLES = new Set([
@@ -289,8 +499,10 @@ export function deriveUnifiedMissionItems(input: {
     const seenRecalled = new Set<string>();
     let recalledCount = 0;
     let localTainted = false;
+    let saveAdvice: MissionSaveAdvice | null = null;
     for (const s of m.steps) {
       if (s.local_tainted === true) localTainted = true;
+      if (s.save_advice && !m.is_private) saveAdvice = s.save_advice;
       if (typeof s.recalled_count === "number" && s.recalled_count > recalledCount) {
         recalledCount = s.recalled_count;
       }
@@ -302,6 +514,9 @@ export function deriveUnifiedMissionItems(input: {
           recalledNotes.push(rn);
         }
       }
+    }
+    if (!saveAdvice && !m.is_private && m.report_md) {
+      saveAdvice = parseSaveAdviceDirective(m.report_md);
     }
     if (recalledNotes.length > recalledCount) {
       recalledCount = recalledNotes.length;
@@ -342,6 +557,7 @@ export function deriveUnifiedMissionItems(input: {
       ...(recalledNotes.length > 0 ? { recalledNotes } : {}),
       ...(recalledCount > 0 ? { recalledCount } : {}),
       ...(localTainted ? { localTainted: true } : {}),
+      ...(saveAdvice ? { saveAdvice } : {}),
     });
   }
 

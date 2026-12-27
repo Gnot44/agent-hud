@@ -38,6 +38,10 @@ description: Global behavior rules shared by every AI agent and client.
   -TaskPromptFile '<project>\.aiva-prompt.md' -DeletePromptFile` — bot
   definitions load from `06-Bots-Roster/<slug>/bot.md` (or `~/.gemini/bots/<slug>/bot.md`),
   and external actions still require the Human Gate before execution.
+- **Knowledge Capture Advisor (Skill vs. Second-Brain Wiki):** At the end of
+  high-value tasks, recommend in 1 concise line where new knowledge belongs:
+  - *Step-by-step procedures, reusable workflows, or code templates across tasks* ➡️ save as a **`Skill` (`SKILL.md`)**.
+  - *Project-specific facts, finalized numbers/pricing, file structure, or business decisions* ➡️ save to **Second-Brain Wiki (`08-Knowledge-Wiki/<project>/`)**.
 
 ## 4. Privacy & Confidential Airlock
 

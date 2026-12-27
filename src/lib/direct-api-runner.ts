@@ -10,8 +10,11 @@ import {
 } from "./attachments";
 import { extractGoogleSheetLinks } from "./google-sheets-url";
 import {
+  SAVE_ADVICE_PROMPT_HINT,
   compileMissionMarkdownReport,
+  formatSaveAdviceMarkdownCallout,
   parseNextStepDirectives,
+  parseSaveAdviceDirective,
   stripMissionDirectives,
 } from "./mission-view";
 import { recallWikiNotes } from "./wiki-recall";
@@ -149,6 +152,7 @@ export async function runDirectApiPromptTurn(params: {
     const apiKey = readProviderSecretInternal(params.provider.id);
     const sysLines: string[] = [
       "[ORBIT STUDIO DIRECT API MODE — Text / Analysis / Summary Only. You do NOT have file-editing, terminal, or browser tools in this mode. Never claim to have edited files or executed commands; provide clear, accurate text analysis, drafts, or summaries grounded strictly in verified facts.]",
+      SAVE_ADVICE_PROMPT_HINT,
     ];
     if (params.botId) {
       const skillStr =
@@ -596,6 +600,17 @@ export function startDirectApiDispatch(params: DirectApiDispatchParams): {
       if (params.missionId) {
         try {
           const leadDisplay = params.botId ? `@${params.botId}` : `@${params.executor}`;
+          const parsedAdvice = parseSaveAdviceDirective(replyText);
+          const strippedReply = stripMissionDirectives(replyText) || replyText;
+          if (params.isPrivate) {
+            const ramCallout = formatSaveAdviceMarkdownCallout(parsedAdvice);
+            const existingEph = ephemeralReplies.get(params.taskId);
+            if (existingEph) {
+              existingEph.text = ramCallout
+                ? `${strippedReply}\n\n---\n\n${ramCallout}`
+                : strippedReply;
+            }
+          }
           let nextHandoffs = params.isPrivate ? [] : parseNextStepDirectives(replyText);
           if (wikiOut.hasLocalOnlyRecall && nextHandoffs.length > 0) {
             nextHandoffs = nextHandoffs.filter((nh) => {
@@ -635,6 +650,9 @@ export function startDirectApiDispatch(params: DirectApiDispatchParams): {
                   }
                 : {}),
               ...(wikiOut.hasLocalOnlyRecall ? { local_tainted: true } : {}),
+              ...(!params.isPrivate && parsedAdvice
+                ? { save_advice: parsedAdvice }
+                : {}),
               finished_at: nowIso,
             },
           ];
@@ -651,9 +669,10 @@ export function startDirectApiDispatch(params: DirectApiDispatchParams): {
                 startedAt: nowIso,
                 finishedAt: nowIso,
                 durationMs: latencyMs,
-                finalBody: replyText,
+                finalBody: strippedReply,
                 steps,
                 nextHandoffs,
+                saveAdvice: parsedAdvice,
                 isPrivate: params.isPrivate,
               });
           db.prepare(

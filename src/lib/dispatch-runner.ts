@@ -28,8 +28,12 @@ import {
   storeEphemeralReply,
 } from "./direct-api-runner";
 import {
+  SAVE_ADVICE_PROMPT_HINT,
   compileMissionMarkdownReport,
+  formatSaveAdviceMarkdownCallout,
   parseNextStepDirectives,
+  parseSaveAdviceDirective,
+  stripMissionDirectives,
 } from "./mission-view";
 import { startAutonomousMission } from "./mission-runner";
 import { recallWikiNotes } from "./wiki-recall";
@@ -680,18 +684,25 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
           )
           .join("\n")
           .slice(-10000);
-        if (isPriv && rawCleanedReply.trim()) {
+        const parsedAdvice = parseSaveAdviceDirective(rawCleanedReply);
+        const strippedRawReply =
+          stripMissionDirectives(rawCleanedReply) || rawCleanedReply;
+        if (isPriv && strippedRawReply.trim()) {
+          const ramCallout = formatSaveAdviceMarkdownCallout(parsedAdvice);
+          const ramText = ramCallout
+            ? `${strippedRawReply}\n\n---\n\n${ramCallout}`
+            : strippedRawReply;
           storeEphemeralReply({
             taskId,
             botId,
             executor,
             model: effectiveModel,
-            text: rawCleanedReply,
+            text: ramText,
             capabilityNote:
               "🔒 Local-Only Ephemeral RAM Buffer (ไม่บันทึกลงฐานข้อมูล SQLite)",
           });
         }
-        const cleanedReply = isPriv ? "" : rawCleanedReply;
+        const cleanedReply = isPriv ? "" : strippedRawReply;
         const firstReplyLine = cleanedReply.split("\n")[0]?.trim() || "";
         const summary = isPriv
           ? `[redacted] @${botId ?? target} completed`
@@ -713,7 +724,7 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
             execution_mode: "opencode",
             is_private: isPriv,
             exit_code: 0,
-            ...(isPriv && rawCleanedReply.trim()
+            ...(isPriv && strippedRawReply.trim()
               ? { ephemeral_available: true }
               : {}),
             ...(projBase && !isPriv ? { project_name: projBase } : {}),
@@ -739,10 +750,11 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
                 }
               : {}),
             ...(singleHopLocalTainted ? { local_tainted: true } : {}),
+            ...(!isPriv && parsedAdvice ? { save_advice: parsedAdvice } : {}),
             finished_at: nowDoneIso,
           },
         ];
-        let nextHandoffs = isPriv ? [] : parseNextStepDirectives(cleanedReply);
+        let nextHandoffs = isPriv ? [] : parseNextStepDirectives(rawCleanedReply);
         if (singleHopLocalTainted && nextHandoffs.length > 0) {
           nextHandoffs = nextHandoffs.filter((nh) => {
             const rKey =
@@ -779,6 +791,7 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
               finalBody: cleanedReply || summary,
               steps: doneStep,
               nextHandoffs,
+              saveAdvice: parsedAdvice,
               isPrivate: isPriv,
             });
         db.prepare(
@@ -902,7 +915,7 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       try {
         child.stdin?.write(
           Buffer.from(
-            cleanPrompt + bundle.promptAugmentation + wikiAugment,
+            `${cleanPrompt}${bundle.promptAugmentation}${wikiAugment}\n\n${SAVE_ADVICE_PROMPT_HINT}`,
             "utf-8"
           )
         );
