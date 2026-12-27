@@ -1,7 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import { getDb, upsertRoleConfig } from "./db";
 import {
   listBots,
@@ -25,6 +28,7 @@ let liveModelsCache: {
   at: number;
   providers: Record<string, string[]>;
 } | null = null;
+let liveModelsInflight: Promise<Record<string, string[]>> | null = null;
 
 export function invalidateOpenCodeModelsCache(): void {
   liveModelsCache = null;
@@ -863,10 +867,59 @@ function parseOpenCodeModelsLines(raw: string): Record<string, string[]> {
 }
 
 /**
- * Queries `opencode-cli models` (15s cached) so providers connected via the
- * OpenCode Desktop UI (e.g. Google API key, OpenCode Console, Anthropic, etc.
- * stored in OpenCode v2's internal credential store) appear automatically in
- * Orbit Studio with zero secret exposure.
+ * Non-blocking single-flight async probe of `opencode-cli models`.
+ * Never blocks the Node.js event loop, eliminating HTTP/1.1 connection-pool
+ * starvation when multiple UI surfaces poll `/api/models`.
+ */
+export async function refreshOpenCodeLiveModelsAsync(
+  forceRefresh = false
+): Promise<Record<string, string[]>> {
+  const mockOutput = process.env.AGENT_HUD_OPENCODE_MODELS_OUTPUT;
+  if (typeof mockOutput === "string") {
+    return parseOpenCodeModelsLines(mockOutput);
+  }
+  if (process.env.VITEST) {
+    return {};
+  }
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    liveModelsCache &&
+    now - liveModelsCache.at < LIVE_MODELS_CACHE_TTL_MS
+  ) {
+    return liveModelsCache.providers;
+  }
+  if (liveModelsInflight) {
+    return liveModelsInflight;
+  }
+  const cliPath = resolveOpenCodeCliPath();
+  if (!cliPath) return {};
+
+  liveModelsInflight = (async () => {
+    try {
+      const { stdout } = await execFileAsync(cliPath, ["models"], {
+        encoding: "utf-8",
+        timeout: 4500,
+        windowsHide: true,
+      });
+      const parsed = parseOpenCodeModelsLines(stdout);
+      liveModelsCache = { at: Date.now(), providers: parsed };
+      return parsed;
+    } catch {
+      return liveModelsCache?.providers ?? {};
+    } finally {
+      liveModelsInflight = null;
+    }
+  })();
+
+  return liveModelsInflight;
+}
+
+/**
+ * Queries `opencode-cli models` using Stale-While-Revalidate (15s TTL):
+ * returns cached models immediately in `<1ms` and triggers a single-flight
+ * background async refresh when stale, so synchronous callers never stall
+ * the Next.js server thread.
  */
 export function discoverOpenCodeLiveModels(
   forceRefresh = false
@@ -887,21 +940,8 @@ export function discoverOpenCodeLiveModels(
   ) {
     return liveModelsCache.providers;
   }
-  const cliPath = resolveOpenCodeCliPath();
-  if (!cliPath) return {};
-  try {
-    const stdout = execFileSync(cliPath, ["models"], {
-      encoding: "utf-8",
-      timeout: 4500,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const parsed = parseOpenCodeModelsLines(stdout);
-    liveModelsCache = { at: now, providers: parsed };
-    return parsed;
-  } catch {
-    return liveModelsCache?.providers ?? {};
-  }
+  void refreshOpenCodeLiveModelsAsync(forceRefresh);
+  return liveModelsCache?.providers ?? {};
 }
 
 /**
@@ -1004,6 +1044,11 @@ export function readOpenCodeAndOrbitCatalog(opts?: {
     if (hasProviderSecret(entry.id) || keyOptional) {
       connected.add(entry.id);
     }
+  }
+
+  // Built-in OpenCode provider is ready whenever OpenCode CLI is installed (unless explicitly disabled)
+  if (detectOpenCodeCliInstalled() && !disabled.has("opencode")) {
+    connected.add("opencode");
   }
 
   // Always advertise the default local model

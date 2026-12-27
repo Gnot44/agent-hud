@@ -1,0 +1,45 @@
+filters:
+  and:
+    - 'file.inFolder("08-Knowledge-Wiki")'
+    - 'file.ext == "md"'
+    - 'file.basename != "00-สารบัญสมองที่สอง-AI"'
+
+formulas:
+  tier_badge: 'if(privacy_tier == "cloud_safe", "🌐 Cloud-Safe", "🔒 Local-Only")'
+  status_badge: 'if(status == "verified", "✅ Verified", if(status == "draft", "📝 Draft", "🗄️ Superseded"))'
+
+properties:
+  note.project:
+    displayName: "โปรเจกต์"
+  note.type:
+    displayName: "หมวด"
+  formula.tier_badge:
+    displayName: "ชั้นความลับ"
+  formula.status_badge:
+    displayName: "สถานะ"
+
+views:
+  - type: table
+    name: "ความรู้ที่รับรองแล้ว (Verified)"
+    filters: 'status == "verified"'
+    sort:
+      - property: file.mtime
+        direction: DESC
+    order:
+      - file.name
+      - project
+      - type
+      - formula.tier_badge
+      - file.mtime
+
+  - type: table
+    name: "รออนุมัติ (Drafts)"
+    filters: 'status == "draft"'
+    sort:
+      - property: file.mtime
+        direction: DESC
+    order:
+      - file.name
+      - project
+      - formula.tier_badge
+      - file.mtime

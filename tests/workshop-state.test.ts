@@ -955,4 +955,94 @@ describe("deriveWorkshopState — multi-team roster (D.2a)", () => {
     expect(state.rosterBots).toEqual([]);
     expect(state.crossTeamDelivery).toBeNull();
   });
+
+  it("distinguishes awaiting_approval, working, completed, error, and idle across custom bots & core roles, plus custom-dept parcel flight", () => {
+    const snap = baseSnapshot();
+    const nowIso = snap.serverTime;
+    snap.tasks.push(
+      task({
+        id: "t-await",
+        bot_id: "cost-pricing-analyst",
+        status: "awaiting_approval",
+        title: "รออนุมัติคำนวณต้นทุน",
+      }),
+      task({
+        id: "t-done",
+        bot_id: "market-price-scout",
+        status: "completed",
+        started_at: nowIso,
+        finished_at: nowIso,
+        title: "สืบราคาเสร็จ",
+      }),
+      task({
+        id: "t-err",
+        bot_id: "content-copywriter",
+        status: "failed",
+        started_at: nowIso,
+        finished_at: nowIso,
+        title: "API error",
+      }),
+      task({
+        id: "t-core-await",
+        executor: "aiva",
+        status: "awaiting_approval",
+        title: "Core Builder Guardrail",
+      }),
+      task({
+        id: "t-qa-done",
+        executor: "aiva_qa",
+        status: "completed",
+        started_at: nowIso,
+        finished_at: nowIso,
+        title: "QA Pass",
+      })
+    );
+    const state = deriveWorkshopState(snap, [
+      {
+        slug: "cost-pricing-analyst",
+        name: "Cost Analyst",
+        team: "commercial-pricing",
+        color: "#10b981",
+        hat: "glasses",
+      },
+      {
+        slug: "market-price-scout",
+        name: "Market Scout",
+        team: "commercial-pricing",
+        color: "#10b981",
+        hat: "headset",
+      },
+      {
+        slug: "content-copywriter",
+        name: "Copywriter",
+        team: "marketing",
+        color: "#f472b6",
+        hat: "glasses",
+      },
+      {
+        slug: "executive-secretary",
+        name: "Secretary",
+        team: "office",
+        color: "#34d399",
+        hat: "headset",
+      },
+    ]);
+
+    expect(
+      state.rosterBots.find((b) => b.slug === "cost-pricing-analyst")?.status
+    ).toBe("awaiting_approval");
+    expect(
+      state.rosterBots.find((b) => b.slug === "market-price-scout")?.status
+    ).toBe("completed");
+    expect(
+      state.rosterBots.find((b) => b.slug === "content-copywriter")?.status
+    ).toBe("error");
+    expect(
+      state.rosterBots.find((b) => b.slug === "executive-secretary")?.status
+    ).toBe("idle");
+
+    expect(state.aivaAwaiting).toBe(true);
+    expect(state.aivaQaCompleted).toBe(true);
+    expect(state.crossTeamDelivery?.toTeam).toBe("commercial-pricing");
+  });
 });

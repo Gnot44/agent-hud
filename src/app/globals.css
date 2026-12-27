@@ -1,5 +1,51 @@
 @import "tailwindcss";
 
+body {
+  font-family: "Segoe UI Variable Text", "IBM Plex Sans Thai", "Noto Sans Thai",
+    "Leelawadee UI", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04";
+}
+
+/* Refined thin theme-aware scrollbars (eliminates chunky white OS scrollbars in Dark & Pastel) */
+main[data-hud-theme='dark'] {
+  color-scheme: dark;
+}
+
+main[data-hud-theme='pastel'] {
+  color-scheme: light;
+}
+
+[data-hud-theme] * {
+  scrollbar-width: thin;
+}
+
+[data-hud-theme='dark'] * {
+  scrollbar-color: #334155 transparent;
+}
+
+[data-hud-theme='pastel'] * {
+  scrollbar-color: #C8BDA8 transparent;
+}
+
+[data-hud-theme] *::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+[data-hud-theme] *::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-hud-theme='dark'] *::-webkit-scrollbar-thumb {
+  background-color: rgba(71, 85, 105, 0.7);
+  border-radius: 9999px;
+}
+
+[data-hud-theme='pastel'] *::-webkit-scrollbar-thumb {
+  background-color: rgba(180, 168, 148, 0.75);
+  border-radius: 9999px;
+}
+
 @keyframes orb-fly {
   0% {
     transform: translateX(-110px) scale(0.85);
@@ -59,10 +105,20 @@ main[data-hud-theme='pastel'],
   background-color: rgba(230, 222, 208, 0.92) !important;
 }
 
+[data-hud-theme='pastel'] [class*='bg-slate-700'],
+[data-hud-theme='pastel'] [class*='bg-slate-600'] {
+  background-color: rgba(216, 206, 190, 0.94) !important;
+}
+
+[data-hud-theme='pastel'] [class*='from-amber-950'] {
+  background-image: none !important;
+  background-color: #FEF3C7 !important;
+}
+
 [data-hud-theme='pastel'] [class*='border-slate-700'],
 [data-hud-theme='pastel'] [class*='border-slate-800'],
 [data-hud-theme='pastel'] [class*='border-slate-600'] {
-  border-color: #D8CEBE !important;
+  border-color: #C9BEA9 !important;
 }
 
 /* Neutral legible dark ink (replaces light-on-light text) */
@@ -86,7 +142,11 @@ main[data-hud-theme='pastel'],
 
 /* Soft pastel semantic badge backgrounds + deep high-contrast semantic ink */
 [data-hud-theme='pastel'] [class*='bg-cyan-950'],
-[data-hud-theme='pastel'] [class*='bg-sky-950'] {
+[data-hud-theme='pastel'] [class*='bg-cyan-900'],
+[data-hud-theme='pastel'] [class*='bg-sky-950'],
+[data-hud-theme='pastel'] [class*='bg-sky-900'],
+[data-hud-theme='pastel'] [class*='bg-blue-950'],
+[data-hud-theme='pastel'] [class*='bg-blue-900'] {
   background-color: #E0F2FE !important;
 }
 
@@ -98,11 +158,20 @@ main[data-hud-theme='pastel'],
   color: #0369A1 !important;
 }
 
+[data-hud-theme='pastel'] [class*='text-blue-200'],
+[data-hud-theme='pastel'] [class*='text-blue-300'],
+[data-hud-theme='pastel'] .text-blue-400 {
+  color: #1D4ED8 !important;
+}
+
 [data-hud-theme='pastel'] [class*='bg-emerald-950'],
-[data-hud-theme='pastel'] [class*='bg-teal-950'] {
+[data-hud-theme='pastel'] [class*='bg-emerald-900'],
+[data-hud-theme='pastel'] [class*='bg-teal-950'],
+[data-hud-theme='pastel'] [class*='bg-teal-900'] {
   background-color: #D1FAE5 !important;
 }
 
+[data-hud-theme='pastel'] [class*='text-emerald-100'],
 [data-hud-theme='pastel'] [class*='text-emerald-200'],
 [data-hud-theme='pastel'] [class*='text-emerald-300'],
 [data-hud-theme='pastel'] .text-emerald-400,
@@ -110,52 +179,102 @@ main[data-hud-theme='pastel'],
   color: #047857 !important;
 }
 
-[data-hud-theme='pastel'] [class*='bg-amber-950'] {
+[data-hud-theme='pastel'] [class*='bg-amber-950'],
+[data-hud-theme='pastel'] [class*='bg-amber-900'],
+[data-hud-theme='pastel'] [class*='bg-yellow-950'],
+[data-hud-theme='pastel'] [class*='bg-yellow-900'] {
   background-color: #FEF3C7 !important;
 }
 
+[data-hud-theme='pastel'] [class*='text-amber-100'],
 [data-hud-theme='pastel'] [class*='text-amber-200'],
 [data-hud-theme='pastel'] [class*='text-amber-300'],
-[data-hud-theme='pastel'] .text-amber-400 {
+[data-hud-theme='pastel'] .text-amber-400,
+[data-hud-theme='pastel'] [class*='text-yellow-200'],
+[data-hud-theme='pastel'] [class*='text-yellow-300'],
+[data-hud-theme='pastel'] .text-yellow-400 {
   color: #B45309 !important;
 }
 
+[data-hud-theme='pastel'] [class*='bg-orange-950'],
+[data-hud-theme='pastel'] [class*='bg-orange-900'] {
+  background-color: #FFEDD5 !important;
+}
+
+[data-hud-theme='pastel'] [class*='text-orange-200'],
+[data-hud-theme='pastel'] [class*='text-orange-300'],
+[data-hud-theme='pastel'] .text-orange-400 {
+  color: #C2410C !important;
+}
+
 [data-hud-theme='pastel'] [class*='bg-violet-950'],
-[data-hud-theme='pastel'] [class*='bg-fuchsia-950'] {
+[data-hud-theme='pastel'] [class*='bg-violet-900'],
+[data-hud-theme='pastel'] [class*='bg-purple-950'],
+[data-hud-theme='pastel'] [class*='bg-purple-900'],
+[data-hud-theme='pastel'] [class*='bg-fuchsia-950'],
+[data-hud-theme='pastel'] [class*='bg-fuchsia-900'],
+[data-hud-theme='pastel'] [class*='bg-indigo-950'],
+[data-hud-theme='pastel'] [class*='bg-indigo-900'] {
   background-color: #EDE9FE !important;
 }
 
+[data-hud-theme='pastel'] [class*='text-violet-100'],
 [data-hud-theme='pastel'] [class*='text-violet-200'],
 [data-hud-theme='pastel'] [class*='text-violet-300'],
 [data-hud-theme='pastel'] .text-violet-400,
+[data-hud-theme='pastel'] [class*='text-purple-200'],
+[data-hud-theme='pastel'] [class*='text-purple-300'],
+[data-hud-theme='pastel'] .text-purple-400,
 [data-hud-theme='pastel'] [class*='text-fuchsia-'] {
   color: #6D28D9 !important;
 }
 
+[data-hud-theme='pastel'] [class*='text-indigo-200'],
+[data-hud-theme='pastel'] [class*='text-indigo-300'],
+[data-hud-theme='pastel'] .text-indigo-400 {
+  color: #4338CA !important;
+}
+
 [data-hud-theme='pastel'] [class*='bg-rose-950'],
-[data-hud-theme='pastel'] [class*='bg-pink-950'] {
+[data-hud-theme='pastel'] [class*='bg-rose-900'],
+[data-hud-theme='pastel'] [class*='bg-pink-950'],
+[data-hud-theme='pastel'] [class*='bg-pink-900'] {
   background-color: #FFE4E6 !important;
 }
 
+[data-hud-theme='pastel'] [class*='text-rose-100'],
 [data-hud-theme='pastel'] [class*='text-rose-200'],
 [data-hud-theme='pastel'] [class*='text-rose-300'],
 [data-hud-theme='pastel'] .text-rose-400,
-[data-hud-theme='pastel'] [class*='text-pink-200'] {
+[data-hud-theme='pastel'] [class*='text-pink-200'],
+[data-hud-theme='pastel'] [class*='text-pink-300'],
+[data-hud-theme='pastel'] .text-pink-400,
+[data-hud-theme='pastel'] [class*='text-red-300'] {
   color: #BE123C !important;
 }
 
 /* Solid accent buttons MUST keep white text on saturated fills */
 [data-hud-theme='pastel'] .bg-cyan-600,
+[data-hud-theme='pastel'] .bg-cyan-700,
+[data-hud-theme='pastel'] .bg-sky-600,
+[data-hud-theme='pastel'] .bg-violet-600,
 [data-hud-theme='pastel'] .bg-amber-600,
-[data-hud-theme='pastel'] .bg-rose-600,
 [data-hud-theme='pastel'] .bg-emerald-600,
-[data-hud-theme='pastel'] .bg-cyan-700 {
+[data-hud-theme='pastel'] .bg-rose-600,
+[data-hud-theme='pastel'] .bg-rose-700,
+[data-hud-theme='pastel'] .bg-red-800 {
   color: #ffffff !important;
 }
 
-/* Children (count pills, badges) of solid accent buttons stay crisp white in Pastel mode */
+/* Children (count pills, badges, icons) of solid accent buttons stay crisp white in Pastel mode */
 [data-hud-theme='pastel'] .bg-cyan-600 *,
+[data-hud-theme='pastel'] .bg-cyan-700 *,
+[data-hud-theme='pastel'] .bg-sky-600 *,
+[data-hud-theme='pastel'] .bg-violet-600 *,
+[data-hud-theme='pastel'] .bg-amber-600 *,
+[data-hud-theme='pastel'] .bg-emerald-600 *,
 [data-hud-theme='pastel'] .bg-rose-600 *,
-[data-hud-theme='pastel'] .bg-emerald-600 * {
+[data-hud-theme='pastel'] .bg-rose-700 *,
+[data-hud-theme='pastel'] .bg-red-800 * {
   color: #ffffff !important;
 }

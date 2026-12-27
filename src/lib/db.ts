@@ -9,11 +9,14 @@ import { scanForInjection } from "./bots";
 import { scanCommandText } from "./guardrail";
 import type {
   AgentHeartbeat,
+  AgentMission,
   AgentName,
   AgentTask,
   AgentTelemetry,
   HudSnapshot,
   MatchedRule,
+  MissionNextHandoff,
+  MissionTrailStep,
   MobileSessionInfo,
   TaskActionType,
   TelemetryPayload,
@@ -239,6 +242,43 @@ function mapTelemetryRow(row: Record<string, unknown>): AgentTelemetry {
   };
 }
 
+function mapMissionRow(row: Record<string, unknown>): AgentMission {
+  const isPrivate = Number(row.is_private ?? 0) === 1;
+  return {
+    id: String(row.id),
+    root_task_id: row.root_task_id ? String(row.root_task_id) : null,
+    source_channel:
+      row.source_channel === "antigravity" || row.source_channel === "opencode"
+        ? row.source_channel
+        : "orbit_ui",
+    title: String(row.title ?? ""),
+    user_prompt: isPrivate ? "" : String(row.user_prompt ?? ""),
+    lead_target: String(row.lead_target ?? ""),
+    lead_bot_id: row.lead_bot_id ? String(row.lead_bot_id) : null,
+    lead_executor: (row.lead_executor as AgentName) || "aiva",
+    lead_model: String(row.lead_model ?? ""),
+    project_name: isPrivate ? null : row.project_name ? String(row.project_name) : null,
+    working_dir: isPrivate ? "" : String(row.working_dir ?? ""),
+    auto_consult: Number(row.auto_consult ?? 1) === 1,
+    status: (row.status as AgentMission["status"]) || "running",
+    current_step: Number(row.current_step ?? 1),
+    total_steps: Number(row.total_steps ?? 1),
+    step_label: String(row.step_label ?? ""),
+    steps: safeJsonParse<MissionTrailStep[]>(String(row.steps_json ?? "[]"), []),
+    report_md: isPrivate ? "" : String(row.report_md ?? ""),
+    next_handoffs: isPrivate
+      ? []
+      : safeJsonParse<MissionNextHandoff[]>(String(row.next_handoffs_json ?? "[]"), []),
+    is_private: isPrivate,
+    started_at: String(row.started_at),
+    finished_at: row.finished_at ? String(row.finished_at) : null,
+    duration_ms:
+      row.duration_ms !== null && row.duration_ms !== undefined
+        ? Number(row.duration_ms)
+        : null,
+  };
+}
+
 function defaultHeartbeat(agent: AgentName): AgentHeartbeat {
   return {
     agent_name: agent,
@@ -332,6 +372,15 @@ export function getHudSnapshot(
     }
   }
 
+  let missionRows: Record<string, unknown>[] = [];
+  try {
+    missionRows = db
+      .prepare(`SELECT * FROM agent_missions ORDER BY started_at DESC LIMIT 40`)
+      .all() as Record<string, unknown>[];
+  } catch {
+    missionRows = [];
+  }
+
   return {
     tasks: taskRows.map(mapTaskRow),
     telemetry: telRows.map(mapTelemetryRow).reverse(),
@@ -340,6 +389,7 @@ export function getHudSnapshot(
     serverTime: new Date().toISOString(),
     roleConfigs,
     scoreSummary,
+    missions: missionRows.map(mapMissionRow),
   };
 }
 
@@ -418,6 +468,56 @@ export function applyTaskAction(
      SET status = ?, command_payload = ?, finished_at = ?, risk_level = ?, matched_rules = ?
      WHERE id = ?`
   ).run(nextStatus, nextPayload, finishedAt, nextRisk, nextMatchedRules, taskId);
+
+  if (action === "kill" || action === "reject") {
+    try {
+      const activeMissions = db
+        .prepare(
+          `SELECT id, started_at, steps_json FROM agent_missions
+           WHERE (root_task_id = ? OR id = ?) AND status IN ('running', 'awaiting_approval')`
+        )
+        .all(taskId, taskId) as Array<{
+        id: string;
+        started_at: string;
+        steps_json: string;
+      }>;
+      for (const mRow of activeMissions) {
+        const parsedSteps = safeJsonParse<MissionTrailStep[]>(
+          mRow.steps_json,
+          []
+        ).map((s) =>
+          s.status === "running"
+            ? {
+                ...s,
+                status: "failed" as const,
+                summary: "หยุดการทำงานตามคำสั่งยกเลิกของผู้ใช้",
+                finished_at: now,
+              }
+            : s
+        );
+        const durMs = Math.max(
+          0,
+          Date.now() - (Date.parse(mRow.started_at) || Date.now())
+        );
+        db.prepare(
+          `UPDATE agent_missions
+           SET status = 'killed',
+               finished_at = COALESCE(finished_at, ?),
+               duration_ms = COALESCE(duration_ms, ?),
+               step_label = 'ยกเลิกภารกิจโดยผู้ใช้',
+               steps_json = ?
+           WHERE id = ?`
+        ).run(now, durMs, JSON.stringify(parsedSteps), mRow.id);
+      }
+      db.prepare(
+        `UPDATE agent_heartbeats
+         SET status = 'idle', current_task_id = NULL
+         WHERE current_task_id = ?`
+      ).run(taskId);
+    } catch {
+      // ignore when table not initialized in isolated legacy mock
+    }
+  }
 
   db.prepare(
     `INSERT INTO agent_telemetry (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload)

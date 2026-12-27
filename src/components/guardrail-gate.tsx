@@ -169,12 +169,12 @@ export function GuardrailGate({ tasks, onAction }: GuardrailGateProps) {
                     {task.title}
                   </span>
                   <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                    className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
                       isHigh
-                        ? "bg-rose-500/30 text-rose-200"
+                        ? "border-rose-500/50 bg-rose-950/75 text-rose-200"
                         : task.risk_level === "medium"
-                          ? "bg-amber-500/30 text-amber-200"
-                          : "bg-slate-700 text-slate-300"
+                          ? "border-amber-500/50 bg-amber-950/75 text-amber-200"
+                          : "border-slate-600 bg-slate-800 text-slate-200"
                     }`}
                   >
                     {task.risk_level} • {task.status}
@@ -183,11 +183,17 @@ export function GuardrailGate({ tasks, onAction }: GuardrailGateProps) {
 
                 {/* WHO owns this command + WHICH process it belongs to */}
                 <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                  <span
-                    className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${ROLE_BADGE_CLASS[task.executor]}`}
-                  >
-                    {ROLE_LABELS[task.executor]}
-                  </span>
+                  {task.bot_id ? (
+                    <span className="rounded border border-pink-500/45 bg-pink-950/60 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-pink-200">
+                      @{task.bot_id}
+                    </span>
+                  ) : (
+                    <span
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${ROLE_BADGE_CLASS[task.executor]}`}
+                    >
+                      {ROLE_LABELS[task.executor]}
+                    </span>
+                  )}
                   <span
                     className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${processTagClass(getProcessTagForTask(task))}`}
                   >
@@ -256,7 +262,7 @@ export function GuardrailGate({ tasks, onAction }: GuardrailGateProps) {
                               setEditingId(task.id);
                               setDraftPayload(task.command_payload);
                             }}
-                            className="inline-flex items-center gap-1 rounded-md bg-slate-700 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-600"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-600 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
                           >
                             <Edit3 className="h-3 w-3" /> Edit
                           </button>

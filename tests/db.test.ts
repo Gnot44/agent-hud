@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 describe("SQLite DB helper", () => {
-  it("initializes all 10 tables and enables WAL mode on file DB", () => {
+  it("initializes all 11 tables and enables WAL mode on file DB", () => {
     const dbFile = path.join(os.tmpdir(), `agent-hud-test-${Date.now()}.db`);
     tempFiles.push(dbFile);
     const db = getDb(dbFile);
@@ -32,6 +32,7 @@ describe("SQLite DB helper", () => {
       .all() as Array<{ name: string }>;
     expect(tables.map((t) => t.name)).toEqual([
       "agent_heartbeats",
+      "agent_missions",
       "agent_mobile_sessions",
       "agent_pair_attempts",
       "agent_pairing_tokens",

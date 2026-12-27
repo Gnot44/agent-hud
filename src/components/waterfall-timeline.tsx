@@ -21,7 +21,7 @@ import {
   Wrench,
   XCircle,
 } from "lucide-react";
-import type { AgentTask, ToolCategory } from "@/lib/types";
+import type { AgentTask, AgentTelemetry, ToolCategory } from "@/lib/types";
 import {
   formatLocalTime,
   getProcessTagForTask,
@@ -36,6 +36,7 @@ import { ChangesUndoPanel } from "@/components/phase-a-panels";
 
 interface WaterfallTimelineProps {
   tasks: AgentTask[];
+  telemetry?: AgentTelemetry[];
   selectedAgent?: string | null;
 }
 
@@ -102,42 +103,98 @@ function StatusBadge({ task }: { task: AgentTask }) {
   );
 }
 
-export function WaterfallTimeline({ tasks, selectedAgent }: WaterfallTimelineProps) {
+export function WaterfallTimeline({
+  tasks,
+  telemetry,
+  selectedAgent,
+}: WaterfallTimelineProps) {
   const [hideNoise, setHideNoise] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [tab, setTab] = useState<TimelineTab>("orders");
   const [preferredMarketingBot, setPreferredMarketingBot] = useState("marketing-strategist");
+  const [botModels, setBotModels] = useState<Record<string, string>>({});
+  const [botTeams, setBotTeams] = useState<Record<string, string>>({});
+  const [roleModels, setRoleModels] = useState<Record<string, string>>({});
 
-  // 1-Click Handoff: resolve the default cross-team target (same roster logic
-  // as ChangesUndoPanel — marketing-strategist when registered, else first marketing bot).
+  // Map completed task_id -> latest non-private dialogue stdout/summary (plus recorded model)
+  // so Work Orders "ส่งต่อ" passes the bot's actual verified answer and cards show the real model.
+  const { replyByTaskId, modelByTaskId } = useMemo(() => {
+    const map = new Map<string, string>();
+    const modelMap = new Map<string, string>();
+    if (!Array.isArray(telemetry)) return { replyByTaskId: map, modelByTaskId: modelMap };
+    for (const item of telemetry) {
+      if (!item.task_id) continue;
+      const raw = item.raw_payload as Record<string, unknown>;
+      if (typeof raw?.model === "string" && raw.model.trim()) {
+        modelMap.set(item.task_id, raw.model.trim());
+      }
+      if (item.raw_payload?.is_private === true) continue;
+      if (typeof raw.stdout === "string" && raw.stdout.trim()) {
+        map.set(item.task_id, raw.stdout);
+      } else if (item.event_type === "dialogue" && item.speech_summary?.trim() && !map.has(item.task_id)) {
+        map.set(item.task_id, item.speech_summary);
+      }
+    }
+    return { replyByTaskId: map, modelByTaskId: modelMap };
+  }, [telemetry]);
+
+  // 1-Click Handoff + Bot/Model attribution: resolve roster teams & models and saved role models.
   useEffect(() => {
     let cancelled = false;
-    fetchBotsCached()
-      .then((data) => {
-        if (cancelled) return;
-        const list = Array.isArray(data.bots) ? data.bots : [];
-        const marketingSlugs: string[] = [];
-        for (const b of list) {
-          if (typeof b !== "object" || b === null) continue;
-          const obj = b as { slug?: string; team?: string; color?: string; hat?: string; skills?: unknown };
-          if (typeof obj.slug !== "string" || !obj.slug) continue;
-          const meta = resolveRosterTeamMeta({
-            slug: obj.slug,
-            team: typeof obj.team === "string" ? obj.team : undefined,
-            color: typeof obj.color === "string" ? obj.color : undefined,
-            hat: typeof obj.hat === "string" ? obj.hat : undefined,
-            skills: Array.isArray(obj.skills) ? (obj.skills as string[]) : undefined,
-          });
-          if (meta.team === "marketing") marketingSlugs.push(obj.slug);
-        }
-        const target = marketingSlugs.includes("marketing-strategist")
-          ? "marketing-strategist"
-          : (marketingSlugs[0] ?? "marketing-strategist");
-        setPreferredMarketingBot(target);
-      })
-      .catch(() => {});
+    const refreshMeta = () => {
+      fetchBotsCached()
+        .then((data) => {
+          if (cancelled) return;
+          const list = Array.isArray(data.bots) ? data.bots : [];
+          const marketingSlugs: string[] = [];
+          const nextTeams: Record<string, string> = {};
+          const nextModels: Record<string, string> = {};
+          for (const b of list) {
+            if (typeof b !== "object" || b === null) continue;
+            const obj = b as {
+              slug?: string;
+              team?: string;
+              color?: string;
+              hat?: string;
+              skills?: unknown;
+              model?: string;
+            };
+            if (typeof obj.slug !== "string" || !obj.slug) continue;
+            const meta = resolveRosterTeamMeta({
+              slug: obj.slug,
+              team: typeof obj.team === "string" ? obj.team : undefined,
+              color: typeof obj.color === "string" ? obj.color : undefined,
+              hat: typeof obj.hat === "string" ? obj.hat : undefined,
+              skills: Array.isArray(obj.skills) ? (obj.skills as string[]) : undefined,
+            });
+            nextTeams[obj.slug] = meta.team;
+            if (typeof obj.model === "string" && obj.model) {
+              nextModels[obj.slug] = obj.model;
+            }
+            if (meta.team === "marketing") marketingSlugs.push(obj.slug);
+          }
+          setBotTeams(nextTeams);
+          setBotModels(nextModels);
+          const target = marketingSlugs.includes("marketing-strategist")
+            ? "marketing-strategist"
+            : (marketingSlugs[0] ?? "marketing-strategist");
+          setPreferredMarketingBot(target);
+        })
+        .catch(() => {});
+      fetch("/api/models", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: unknown) => {
+          if (cancelled || !d || typeof d !== "object") return;
+          const saved = (d as { saved?: Record<string, string> }).saved;
+          if (saved && typeof saved === "object") setRoleModels(saved);
+        })
+        .catch(() => {});
+    };
+    refreshMeta();
+    window.addEventListener("agent-hud:bots-updated", refreshMeta);
     return () => {
       cancelled = true;
+      window.removeEventListener("agent-hud:bots-updated", refreshMeta);
     };
   }, []);
 
@@ -221,7 +278,7 @@ export function WaterfallTimeline({ tasks, selectedAgent }: WaterfallTimelinePro
         {liveTask ? (
           <span className="inline-flex items-center gap-1.5 text-cyan-300">
             <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-cyan-400" />
-            งาน Active: [{ROLE_LABELS[liveTask.executor]}] {liveTask.title}
+            งาน Active: [{liveTask.bot_id ? `@${liveTask.bot_id}` : ROLE_LABELS[liveTask.executor]}] {liveTask.title}
           </span>
         ) : (
           <span className="text-emerald-300">
@@ -249,9 +306,9 @@ export function WaterfallTimeline({ tasks, selectedAgent }: WaterfallTimelinePro
             // 1-Click Cross-Team Handoff: dispatch this completed work order to the
             // @bot Quick Dispatch bar with the project folder auto-selected.
             const fireHandoff = () => {
-              const ctx = parseTaskHandoffContext(task);
+              const ctx = parseTaskHandoffContext(task, replyByTaskId.get(task.id));
               const sourceLabel = task.bot_id
-                ? `${ROLE_LABELS[task.executor]}/${task.bot_id}`
+                ? `@${task.bot_id}`
                 : ROLE_LABELS[task.executor];
               window.dispatchEvent(
                 new CustomEvent("agent-hud:prefill-dispatch", {
@@ -302,11 +359,55 @@ export function WaterfallTimeline({ tasks, selectedAgent }: WaterfallTimelinePro
                       <StatusBadge task={task} />
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
-                      <span
-                        className={`rounded border px-1.5 py-0.2 font-mono font-bold uppercase ${ROLE_BADGE_CLASS[task.executor]}`}
-                      >
-                        {ROLE_LABELS[task.executor]}
-                      </span>
+                      {(() => {
+                        if (task.bot_id) {
+                          const team =
+                            botTeams[task.bot_id] ??
+                            resolveRosterTeamMeta({ slug: task.bot_id }).team;
+                          const badgeCls =
+                            team === "marketing"
+                              ? "border-pink-500/45 bg-pink-950/55 text-pink-200"
+                              : team === "office"
+                                ? "border-emerald-500/45 bg-emerald-950/55 text-emerald-200"
+                                : team === "command"
+                                  ? "border-sky-500/45 bg-sky-950/55 text-sky-200"
+                                  : "border-cyan-500/45 bg-cyan-950/55 text-cyan-200";
+                          return (
+                            <span
+                              className={`rounded border px-1.5 py-0.2 font-mono font-bold uppercase ${badgeCls}`}
+                            >
+                              @{task.bot_id}
+                            </span>
+                          );
+                        }
+                        return (
+                          <span
+                            className={`rounded border px-1.5 py-0.2 font-mono font-bold uppercase ${ROLE_BADGE_CLASS[task.executor]}`}
+                          >
+                            {ROLE_LABELS[task.executor]}
+                          </span>
+                        );
+                      })()}
+                      {(() => {
+                        const taskModel =
+                          modelByTaskId.get(task.id) ??
+                          (task.bot_id
+                            ? (roleModels[`bot:${task.bot_id}`] ?? botModels[task.bot_id])
+                            : task.executor === "aiva" ||
+                                task.executor === "aiva_qa" ||
+                                task.executor === "aiva_critic"
+                              ? roleModels[task.executor]
+                              : undefined);
+                        if (!taskModel) return null;
+                        return (
+                          <span
+                            className="rounded border border-violet-500/35 bg-violet-950/55 px-1.5 py-0.2 font-mono text-[9px] font-semibold text-violet-200"
+                            title={`โมเดลของใบงานนี้: ${taskModel}`}
+                          >
+                            {taskModel}
+                          </span>
+                        );
+                      })()}
                       <span
                         className={`rounded border px-1 py-0.2 font-mono text-[9px] font-bold uppercase ${processTagClass(getProcessTagForTask(task))}`}
                       >

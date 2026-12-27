@@ -57,7 +57,7 @@ export interface RosterBotVisual {
   color: string;
   hat: RosterHatStyle;
   localOnly: boolean;
-  status: "idle" | "working" | "completed" | "error";
+  status: "idle" | "working" | "awaiting_approval" | "completed" | "error";
   speech: string | null;
 }
 
@@ -168,6 +168,15 @@ export interface WorkshopSceneState {
   activeCustomBot?: { slug: string; active: boolean; color: string } | null;
   rosterBots: RosterBotVisual[];
   crossTeamDelivery: CrossTeamDeliveryState | null;
+  antigravityAwaiting?: boolean;
+  aivaAwaiting?: boolean;
+  aivaQaAwaiting?: boolean;
+  aivaCriticAwaiting?: boolean;
+  antigravityCompleted?: boolean;
+  aivaCompleted?: boolean;
+  aivaQaCompleted?: boolean;
+  aivaCriticCompleted?: boolean;
+  aivaChiefCompleted?: boolean;
 }
 
 export function mapToolToAction(tool: ToolCategory | null | undefined): ToolActionKind {
@@ -601,18 +610,25 @@ export function deriveWorkshopState(
       mergedBotInputs.push({ slug });
     }
   }
+  const missions = snapshot.missions ?? [];
   const rosterBots: RosterBotVisual[] = mergedBotInputs.slice(0, 24).map((b) => {
     const meta = resolveRosterTeamMeta(b);
     const slug = b.slug;
     const tasksForBot = botTasks.filter((t) => t.bot_id === slug).sort(byStartedDesc);
+    const missionsForBot = missions.filter((m) => m.lead_bot_id === slug);
     let status: RosterBotVisual["status"] = "idle";
     let speechSource: AgentTask | null = null;
-    const activeTask = tasksForBot.find(
-      (t) => t.status === "running" || t.status === "awaiting_approval"
+    const awaitingForBot = tasksForBot.find((t) => t.status === "awaiting_approval");
+    const runningForBot = tasksForBot.find((t) => t.status === "running");
+    const activeMission = missionsForBot.find(
+      (m) => m.status === "running" || m.status === "awaiting_approval"
     );
-    if (activeTask) {
+    if (awaitingForBot || activeMission?.status === "awaiting_approval") {
+      status = "awaiting_approval";
+      speechSource = awaitingForBot ?? runningForBot ?? tasksForBot[0] ?? null;
+    } else if (runningForBot || activeMission?.status === "running") {
       status = "working";
-      speechSource = activeTask;
+      speechSource = runningForBot ?? tasksForBot[0] ?? null;
     } else {
       const newest = tasksForBot[0] ?? null;
       const newestEnd = newest ? (newest.finished_at ?? newest.started_at) : null;
@@ -644,51 +660,117 @@ export function deriveWorkshopState(
       localOnly: Boolean(b.local_only ?? b.localOnly),
       status,
       speech:
-        status !== "idle" && speechSource ? speechSource.title.slice(0, 72) : null,
+        status !== "idle" && speechSource
+          ? speechSource.title.slice(0, 72)
+          : status !== "idle" && activeMission
+            ? activeMission.step_label.slice(0, 72)
+            : null,
     };
   });
+
+  const hasCoreAwaiting = (role: AgentName, hbStatus: HeartbeatStatus) =>
+    hbStatus === "awaiting_approval" ||
+    snapshot.tasks.some(
+      (t) => t.executor === role && !t.bot_id && t.status === "awaiting_approval"
+    );
+  const hasCoreRecentCompleted = (role: AgentName, isBusy: boolean) => {
+    if (isBusy) return false;
+    const recent = snapshot.tasks
+      .filter((t) => t.executor === role && !t.bot_id && t.status === "completed")
+      .sort(byStartedDesc)[0];
+    const endIso = recent ? (recent.finished_at ?? recent.started_at) : null;
+    return Boolean(endIso && isWithinTtl(endIso, snapshot.serverTime, 25_000));
+  };
+  const antigravityAwaiting = hasCoreAwaiting("antigravity", agHb.status);
+  const aivaAwaiting = hasCoreAwaiting("aiva", aivaHb.status);
+  const aivaQaAwaiting = hasCoreAwaiting("aiva_qa", qaHb.status);
+  const aivaCriticAwaiting = hasCoreAwaiting("aiva_critic", criticHb.status);
+  const antigravityCompleted = hasCoreRecentCompleted(
+    "antigravity",
+    agWorking || antigravityAwaiting
+  );
+  const aivaCompleted = hasCoreRecentCompleted("aiva", aivaWorking || aivaAwaiting);
+  const aivaQaCompleted = hasCoreRecentCompleted("aiva_qa", qaWorking || aivaQaAwaiting);
+  const aivaCriticCompleted = hasCoreRecentCompleted(
+    "aiva_critic",
+    criticWorking || aivaCriticAwaiting
+  );
+  const aivaChiefCompleted = hasCoreRecentCompleted("aiva_chief", aivaChiefActive);
 
   if (activeCustomBot) {
     const match = rosterBots.find((r) => r.slug === activeCustomBot.slug);
     activeCustomBot.color = match?.color ?? "#10b981";
   }
 
-  // ── Cross-Team Delivery (D.2a + Phase F): any-department bot receives a handoff;
-  //    fromTeam is resolved from the `[ใบส่งมอบงานข้ามทีมจาก <source>]` title prefix
-  //    against the roster + team keywords so multi-hop chains animate accurately.
+  // ── Cross-Team Delivery (D.2a + Phase F + Round 11): any-department bot (including
+  //    custom South-Annex departments) or core Read-Only specialist (@qa/@critic)
+  //    receiving a handoff/consultation flies the glowing ↪ BRIEF parcel across pods.
   let crossTeamDelivery: CrossTeamDeliveryState | null = null;
   const deliveryTask =
-    botTasks
+    snapshot.tasks
       .filter(
         (t) =>
-          t.status === "running" ||
-          isWithinTtl(t.started_at, snapshot.serverTime, 20_000)
+          (Boolean(t.bot_id) ||
+            /ใบส่งมอบงานข้ามทีม|Cross-Team Handoff/i.test(t.title)) &&
+          (t.status === "running" ||
+            isWithinTtl(t.started_at, snapshot.serverTime, 20_000))
       )
       .sort(byStartedDesc)[0] ?? null;
   if (deliveryTask) {
-    const deliverySlug = deliveryTask.bot_id as string;
-    const target =
-      rosterBots.find((r) => r.slug === deliverySlug) ??
-      resolveRosterTeamMeta({ slug: deliverySlug });
-    if (
-      target.team === "marketing" ||
-      target.team === "office" ||
-      /ใบส่งมอบงานข้ามทีม|Cross-Team Handoff/i.test(deliveryTask.title)
-    ) {
+    if (deliveryTask.bot_id) {
+      const deliverySlug = deliveryTask.bot_id;
+      const target =
+        rosterBots.find((r) => r.slug === deliverySlug) ??
+        resolveRosterTeamMeta({ slug: deliverySlug });
+      const isNonCoreOrDept =
+        target.team !== "command" && target.team !== "engineering";
+      if (
+        isNonCoreOrDept ||
+        /ใบส่งมอบงานข้ามทีม|Cross-Team Handoff/i.test(deliveryTask.title)
+      ) {
+        const fromTeam: RosterTeamId = resolveHandoffSourceTeam(
+          deliveryTask.title,
+          rosterBots,
+          aivaWorking,
+          qaWorking
+        );
+        if (fromTeam !== target.team) {
+          crossTeamDelivery = {
+            active: true,
+            fromTeam,
+            toTeam: target.team,
+            targetSlug: deliverySlug,
+            label: "Handoff => @" + deliverySlug,
+            color: target.color,
+          };
+        }
+      }
+    } else {
+      // Core specialist consultation (e.g. @marketing-strategist -> @qa / @critic)
+      const toTeam: RosterTeamId =
+        deliveryTask.executor === "aiva_qa" || deliveryTask.executor === "aiva"
+          ? "engineering"
+          : "command";
       const fromTeam: RosterTeamId = resolveHandoffSourceTeam(
         deliveryTask.title,
         rosterBots,
         aivaWorking,
         qaWorking
       );
-      if (fromTeam !== target.team) {
+      if (fromTeam !== toTeam) {
+        const slugLabel =
+          deliveryTask.executor === "aiva_qa"
+            ? "qa"
+            : deliveryTask.executor === "aiva_critic"
+              ? "critic"
+              : deliveryTask.executor;
         crossTeamDelivery = {
           active: true,
           fromTeam,
-          toTeam: target.team,
-          targetSlug: deliverySlug,
-          label: "Handoff => @" + deliverySlug,
-          color: target.color,
+          toTeam,
+          targetSlug: slugLabel,
+          label: "Consult => @" + slugLabel,
+          color: getDepartmentTheme(toTeam).color,
         };
       }
     }
@@ -787,6 +869,15 @@ export function deriveWorkshopState(
     activeCustomBot,
     rosterBots,
     crossTeamDelivery,
+    antigravityAwaiting,
+    aivaAwaiting,
+    aivaQaAwaiting,
+    aivaCriticAwaiting,
+    antigravityCompleted,
+    aivaCompleted,
+    aivaQaCompleted,
+    aivaCriticCompleted,
+    aivaChiefCompleted,
   };
 }
 

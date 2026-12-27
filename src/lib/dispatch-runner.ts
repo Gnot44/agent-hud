@@ -1,9 +1,13 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getDb } from "./db";
+import {
+  prepareDispatchAttachmentsAndLinks,
+  type DispatchAttachmentRef,
+} from "./attachments";
 import { isPrivateTarget, redactTaskPayloadForDb } from "./privacy";
 import { resolveProjectPolicy } from "./projects-registry";
 import { parseBotMarkdown, resolveBotsRoot, scanForInjection } from "./bots";
@@ -21,17 +25,41 @@ import {
 import {
   resolveDirectApiProvider,
   startDirectApiDispatch,
+  storeEphemeralReply,
 } from "./direct-api-runner";
+import {
+  compileMissionMarkdownReport,
+  parseNextStepDirectives,
+} from "./mission-view";
+import { startAutonomousMission } from "./mission-runner";
+import { recallWikiNotes } from "./wiki-recall";
+import type { AgentName, MissionTrailStep } from "./types";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,48}$/;
 const MENTION_RE = /^@([a-z0-9][a-z0-9_-]{0,48})(?:\s+|$)/;
 const INVOKE_SCRIPT = path.join(os.homedir(), ".gemini", "bin", "invoke-aiva.ps1");
+const DEDUP_WINDOW_MS = 4_000;
+
+const recentDispatchFingerprints = new Map<
+  string,
+  { ts: number; taskId: string; missionId: string }
+>();
+
+/** Clears the 4-second duplicate-submit debounce map (for deterministic unit tests). */
+export function clearDispatchDedupCache(): void {
+  recentDispatchFingerprints.clear();
+}
 
 export interface DispatchBody {
   target?: string;
   prompt?: string;
   working_dir?: string;
   dry_run?: boolean;
+  auto_consult?: boolean;
+  enforce_dedup?: boolean;
+  attachments?: DispatchAttachmentRef[];
+  pinned_wiki_ids?: string[];
+  use_wiki?: boolean;
 }
 
 export interface DispatchResult {
@@ -129,7 +157,13 @@ export function classifyDispatchFailure(
  * loopback overhead). Behavior is identical to the original route handler.
  */
 export function executeDispatch(body: DispatchBody): DispatchResult {
-  const rawPrompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+  const hasAttachments =
+    Array.isArray(body.attachments) && body.attachments.length > 0;
+  const rawPromptInput =
+    typeof body.prompt === "string" ? body.prompt.trim() : "";
+  const rawPrompt =
+    rawPromptInput ||
+    (hasAttachments ? "ช่วยตรวจสอบและวิเคราะห์ไฟล์หรือรูปภาพที่แนบมานี้" : "");
   if (!rawPrompt) {
     return { status: 400, payload: { error: "prompt is required" } };
   }
@@ -175,6 +209,12 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   if (target === "builder" || target === "aiva") {
     executor = "aiva";
     roleArg = "Builder";
+  } else if (target === "chief" || target === "aiva_chief") {
+    executor = "aiva_chief";
+    roleArg = "Chief";
+    botName = "AIVA Chief (PM)";
+    botPersona =
+      "คุณคือ AIVA Chief (PM/Chief ประจำโปรเจกต์บน Local) ทำหน้าที่วางแผน ตัดสินใจ ตรวจสอบผลจาก QA/Critic แตกแผนงานชัดเจน และแนะนำหรือประสานงานให้ทีม (Builder / QA / Critic / แผนกต่างๆ) ทำงานต่อได้อย่างถูกต้อง";
   } else if (target === "qa" || target === "aiva_qa") {
     executor = "aiva_qa";
     roleArg = "QA";
@@ -342,7 +382,47 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   }
 
   const taskId = randomUUID();
+  const missionId = randomUUID();
   const dryRun = body.dry_run === true;
+  const isLeafAuditor =
+    executor === "aiva_qa" ||
+    executor === "aiva_critic" ||
+    target === "qa" ||
+    target === "critic";
+  const autoConsult = body.auto_consult === true && !isLeafAuditor;
+
+  // Anti-Double-Submit Guard: reject identical target + working_dir + prompt within 4s
+  if (!dryRun || body.enforce_dedup === true) {
+    const nowMs = Date.now();
+    for (const [k, v] of recentDispatchFingerprints.entries()) {
+      if (nowMs - v.ts > DEDUP_WINDOW_MS) recentDispatchFingerprints.delete(k);
+    }
+    const normWd = workDir.replace(/\//g, "\\").toLowerCase().replace(/\\+$/, "");
+    const attachFp = hasAttachments
+      ? body.attachments!.map((a) => a.id).join(",")
+      : "";
+    const fp = createHash("sha256")
+      .update(`${target.toLowerCase()}|${normWd}|${attachFp}|${cleanPrompt}`)
+      .digest("hex");
+    const prev = recentDispatchFingerprints.get(fp);
+    if (prev && nowMs - prev.ts <= DEDUP_WINDOW_MS) {
+      return {
+        status: 409,
+        payload: {
+          error: "duplicate_dispatch_debounced",
+          existing_task_id: prev.taskId,
+          existing_mission_id: prev.missionId,
+          retry_after_ms: Math.max(0, DEDUP_WINDOW_MS - (nowMs - prev.ts)),
+        },
+      };
+    }
+    recentDispatchFingerprints.set(fp, { ts: nowMs, taskId, missionId });
+  }
+
+  const resolvedProjName = workDir ? path.basename(workDir) : null;
+  const targetDisplay = botId ? `@${botId}` : `@${target}`;
+  const nowStartIso = new Date().toISOString();
+
   // Shared singleton: never close() — other routes (and the finalize closure)
   // keep using the same connection; AGENT_HUD_DB is honored by getDb().
   try {
@@ -361,9 +441,47 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       botId
     );
 
+    const initialStep = {
+      step: 1,
+      kind: autoConsult ? "lead_plan" : "synthesize",
+      actor: targetDisplay,
+      model: effectiveModel,
+      status: dryRun ? "done" : "running",
+      summary: dryRun
+        ? "ตรวจสอบคำสั่งสำเร็จ (dry_run)"
+        : `${targetDisplay} กำลังดำเนินการ...`,
+      started_at: nowStartIso,
+    };
+    db.prepare(
+      `INSERT INTO agent_missions
+         (id, root_task_id, source_channel, title, user_prompt, lead_target, lead_bot_id,
+          lead_executor, lead_model, project_name, working_dir, auto_consult, status,
+          current_step, total_steps, step_label, steps_json, report_md, next_handoffs_json,
+          is_private, started_at, finished_at)
+       VALUES (?, ?, 'orbit_ui', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, '', '[]', ?, ?, ?)`
+    ).run(
+      missionId,
+      taskId,
+      storedTitle,
+      isPriv ? "" : cleanPrompt,
+      target,
+      botId,
+      executor,
+      effectiveModel,
+      isPriv ? null : resolvedProjName,
+      isPriv ? "" : workDir,
+      autoConsult ? 1 : 0,
+      dryRun ? "completed" : "running",
+      initialStep.summary,
+      JSON.stringify([initialStep]),
+      isPriv ? 1 : 0,
+      nowStartIso,
+      dryRun ? nowStartIso : null
+    );
+
     const speechSummary = isPriv
-      ? `[redacted] handoff to ${executor}`
-      : `handoff -> ${executor}: ${title}`;
+      ? `[redacted] handoff to ${botId ? `@${botId}` : executor}`
+      : `handoff -> ${targetDisplay}: ${title}`;
     db.prepare(
       `INSERT INTO agent_telemetry
          (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload)
@@ -372,7 +490,12 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       taskId,
       executor,
       speechSummary,
-      JSON.stringify({ bot_id: botId, is_private: isPriv })
+      JSON.stringify({
+        bot_id: botId,
+        model: effectiveModel,
+        execution_mode: executionMode,
+        is_private: isPriv,
+      })
     );
   } catch (err) {
     console.error("[dispatch] failed to persist task", taskId, err);
@@ -385,14 +508,66 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       payload: {
         ok: true,
         task_id: taskId,
+        mission_id: missionId,
         executor,
         bot_id: botId,
         is_private: isPriv,
+        auto_consult: autoConsult,
         execution_mode: executionMode,
         ...(directProvider
           ? { capability_note: DIRECT_API_CAPABILITY_BADGE }
           : {}),
         dry_run: true,
+      },
+    };
+  }
+
+  const pinnedWikiIds = Array.isArray(body.pinned_wiki_ids)
+    ? body.pinned_wiki_ids.filter((x): x is string => typeof x === "string")
+    : undefined;
+  const useWiki =
+    body.use_wiki !== false &&
+    (!isLeafAuditor || Boolean(pinnedWikiIds && pinnedWikiIds.length > 0));
+
+  // Round 11: Autonomous Lead-Consult Mission Engine (works across BOTH OpenCode & Direct API)
+  if (autoConsult) {
+    startAutonomousMission({
+      missionId,
+      rootTaskId: taskId,
+      title: storedTitle,
+      userPrompt: cleanPrompt,
+      targetSlug: target,
+      botId,
+      botName,
+      botLocalOnly,
+      botMemoryPolicy,
+      botSkills,
+      botPersona,
+      executor: executor as AgentName,
+      roleArg: (roleArg as "Builder" | "QA" | "Critic" | null) ?? "Builder",
+      effectiveModel,
+      modelIsLocal,
+      workDir,
+      projectName: resolvedProjName,
+      isPrivate: isPriv,
+      attachments: body.attachments,
+      pinnedWikiIds,
+      useWiki,
+    });
+    return {
+      status: 202,
+      payload: {
+        ok: true,
+        task_id: taskId,
+        mission_id: missionId,
+        executor,
+        bot_id: botId,
+        is_private: isPriv,
+        auto_consult: true,
+        execution_mode: executionMode,
+        ...(directProvider
+          ? { capability_note: DIRECT_API_CAPABILITY_BADGE }
+          : {}),
       },
     };
   }
@@ -413,11 +588,19 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       prompt: cleanPrompt,
       workDir,
       isPrivate: isPriv,
+      missionId,
+      missionTitle: storedTitle,
+      attachments: body.attachments,
+      pinnedWikiIds,
+      useWiki,
     });
     if (!started.ok) {
       db.prepare(
         `UPDATE agent_tasks SET status = 'failed', finished_at = ? WHERE id = ?`
       ).run(new Date().toISOString(), taskId);
+      db.prepare(
+        `UPDATE agent_missions SET status = 'failed', finished_at = ? WHERE id = ?`
+      ).run(new Date().toISOString(), missionId);
       return {
         status: 429,
         payload: { error: started.error ?? "direct_api_unavailable" },
@@ -428,6 +611,7 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       payload: {
         ok: true,
         task_id: taskId,
+        mission_id: missionId,
         executor,
         bot_id: botId,
         is_private: isPriv,
@@ -445,43 +629,12 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   const hudUrl =
     process.env.AGENT_HUD_URL ||
     `http://127.0.0.1:${process.env.HUD_PORT || process.env.PORT || "3000"}`;
-  const args = [
-    "-NoProfile",
-    "-ExecutionPolicy",
-    "Bypass",
-    "-File",
-    INVOKE_SCRIPT,
-    "-CallerSource",
-    "LocalHud",
-    "-WorkingDirectory",
-    workDir,
-    "-HudUrl",
-    hudUrl,
-    "-HudTaskId",
-    taskId,
-  ];
-  if (botId) args.push("-Bot", botId);
-  else if (roleArg) args.push("-Role", roleArg);
-  // Task 3.1: executeDispatch already ran scanCommandText — skip the wrapper's
-  // redundant guardrail round-trip when the prompt scanned low-risk.
-  if (scan.risk_level === "low") args.push("-SkipHudGuardrail");
-  args.push("-TaskPromptStdin");
-
   const startedAt = Date.now();
-  const child = spawn("powershell.exe", args, {
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-  });
-
   let outputTail = "";
-  child.stdout?.on("data", (chunk: Buffer) => {
-    outputTail = (outputTail + chunk.toString("utf-8")).slice(-4096);
-  });
-  child.stderr?.on("data", (chunk: Buffer) => {
-    outputTail = (outputTail + chunk.toString("utf-8")).slice(-4096);
-  });
-
   let finalized = false;
+  let singleHopRecalledNotes: ReturnType<typeof recallWikiNotes>["notes"] = [];
+  let singleHopLocalTainted = false;
+
   const finalize = (code: number | null) => {
     if (finalized) return;
     finalized = true;
@@ -512,28 +665,40 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       // Task 3.2: surface the failure reason in the LIVE CONSOLE so the
       // operator instantly sees why the bot failed (offline / API key / etc).
       if (code === 0 && !terminalUserAction) {
-        const cleanedReply = isPriv
-          ? ""
-          : outputTail
-              .replace(ANSI_RE, "")
-              .split(/\r?\n/)
-              .map((ln) => ln.trim())
-              .filter(
-                (ln) =>
-                  ln.length > 0 &&
-                  !/^={5,}$/.test(ln) &&
-                  !/^Delegating Task to AIVA/i.test(ln) &&
-                  !/^\[AGENT HUD\]/i.test(ln) &&
-                  !/^>\s+build\s+·/i.test(ln)
-              )
-              .join("\n")
-              .slice(-1200);
+        const rawCleanedReply = outputTail
+          .replace(ANSI_RE, "")
+          .split(/\r?\n/)
+          .map((ln) => ln.trim())
+          .filter(
+            (ln) =>
+              ln.length > 0 &&
+              !/^={5,}$/.test(ln) &&
+              !/^Delegating Task to AIVA/i.test(ln) &&
+              !/^\[AGENT HUD\]/i.test(ln) &&
+              !/^>\s+\S+\s+·/.test(ln) &&
+              !/^(?:→|✱|⚙|\$|←)\s/.test(ln)
+          )
+          .join("\n")
+          .slice(-10000);
+        if (isPriv && rawCleanedReply.trim()) {
+          storeEphemeralReply({
+            taskId,
+            botId,
+            executor,
+            model: effectiveModel,
+            text: rawCleanedReply,
+            capabilityNote:
+              "🔒 Local-Only Ephemeral RAM Buffer (ไม่บันทึกลงฐานข้อมูล SQLite)",
+          });
+        }
+        const cleanedReply = isPriv ? "" : rawCleanedReply;
         const firstReplyLine = cleanedReply.split("\n")[0]?.trim() || "";
         const summary = isPriv
           ? `[redacted] @${botId ?? target} completed`
           : firstReplyLine
             ? firstReplyLine.slice(0, 180)
             : `✓ @${botId ?? target} completed`;
+        const projBase = workDir ? path.basename(workDir) : "";
         db.prepare(
           `INSERT INTO agent_telemetry
              (task_id, source_agent, target_agent, event_type, speech_summary, raw_payload)
@@ -544,16 +709,103 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
           summary,
           JSON.stringify({
             bot_id: botId,
+            model: effectiveModel,
+            execution_mode: "opencode",
             is_private: isPriv,
             exit_code: 0,
+            ...(isPriv && rawCleanedReply.trim()
+              ? { ephemeral_available: true }
+              : {}),
+            ...(projBase && !isPriv ? { project_name: projBase } : {}),
             ...(cleanedReply ? { stdout: cleanedReply } : {}),
           })
+        );
+        const nowDoneIso = new Date().toISOString();
+        const durMs = Date.now() - startedAt;
+        const doneStep: MissionTrailStep[] = [
+          {
+            step: 1,
+            kind: "synthesize",
+            actor: targetDisplay,
+            model: effectiveModel,
+            status: "done",
+            summary: "ดำเนินการและสรุปผลลัพธ์เสร็จสมบูรณ์",
+            ...(singleHopRecalledNotes.length > 0
+              ? {
+                  recalled_count: singleHopRecalledNotes.length,
+                  ...(!isPriv
+                    ? { recalled_notes: singleHopRecalledNotes }
+                    : {}),
+                }
+              : {}),
+            ...(singleHopLocalTainted ? { local_tainted: true } : {}),
+            finished_at: nowDoneIso,
+          },
+        ];
+        let nextHandoffs = isPriv ? [] : parseNextStepDirectives(cleanedReply);
+        if (singleHopLocalTainted && nextHandoffs.length > 0) {
+          nextHandoffs = nextHandoffs.filter((nh) => {
+            const rKey =
+              nh.target === "builder" || nh.target === "aiva"
+                ? "aiva"
+                : nh.target === "qa" || nh.target === "aiva_qa"
+                  ? "aiva_qa"
+                  : nh.target === "critic" || nh.target === "aiva_critic"
+                    ? "aiva_critic"
+                    : `bot:${nh.target}`;
+            const row = db
+              .prepare(`SELECT model FROM agent_role_configs WHERE role_key = ?`)
+              .get(rKey) as { model?: string } | undefined;
+            const nhModel = (row?.model || DEFAULT_LOCAL_MODEL).trim();
+            return isLocalModelId(
+              nhModel,
+              trust.trustedLocalProviders,
+              trust.untrustedOverrides
+            );
+          });
+        }
+        const reportMd = isPriv
+          ? ""
+          : compileMissionMarkdownReport({
+              title: storedTitle,
+              userPrompt: cleanPrompt,
+              leadDisplay: targetDisplay,
+              leadModel: effectiveModel,
+              projectName: projBase || null,
+              workingDir: workDir,
+              startedAt: nowStartIso,
+              finishedAt: nowDoneIso,
+              durationMs: durMs,
+              finalBody: cleanedReply || summary,
+              steps: doneStep,
+              nextHandoffs,
+              isPrivate: isPriv,
+            });
+        db.prepare(
+          `UPDATE agent_missions
+           SET status = 'completed',
+               current_step = 1,
+               total_steps = 1,
+               step_label = 'สรุปรายงานเสร็จสมบูรณ์',
+               steps_json = ?,
+               report_md = ?,
+               next_handoffs_json = ?,
+               finished_at = ?,
+               duration_ms = ?
+           WHERE id = ?`
+        ).run(
+          JSON.stringify(doneStep),
+          reportMd,
+          JSON.stringify(nextHandoffs),
+          nowDoneIso,
+          durMs,
+          missionId
         );
       } else if (code !== 0 && !terminalUserAction) {
         const failure = classifyDispatchFailure(code, outputTail, {
           isPrivate: isPriv,
           botLocalOnly,
-          model: botModel,
+          model: effectiveModel,
           target: botId ?? target,
         });
         db.prepare(
@@ -566,11 +818,21 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
           failure.summary,
           JSON.stringify({
             bot_id: botId,
+            model: effectiveModel,
+            execution_mode: "opencode",
             is_private: isPriv,
             exit_code: code,
             ...(failure.detail ? { stderr: failure.detail } : {}),
           })
         );
+        db.prepare(
+          `UPDATE agent_missions
+           SET status = 'failed',
+               step_label = ?,
+               finished_at = ?,
+               duration_ms = ?
+           WHERE id = ?`
+        ).run(failure.summary, new Date().toISOString(), Date.now() - startedAt, missionId);
       }
     } catch (err) {
       console.error("[dispatch] failed to finalize task", taskId, err);
@@ -582,29 +844,99 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
     }
   };
 
-  try {
-    child.stdin?.write(Buffer.from(cleanPrompt, "utf-8"));
-    child.stdin?.end();
-  } catch {
-    // stdin write failed; the error/close handlers finalize the task.
-  }
-
-  child.on("close", (code) => finalize(code));
-  child.on("error", () => finalize(null));
-
-  if (child.pid) {
+  void (async () => {
     try {
-      db.prepare("UPDATE agent_tasks SET pid = ? WHERE id = ?").run(
-        child.pid,
-        taskId
-      );
-    } catch {
-      // Non-fatal: pid is only used for kill flows.
+      const bundle = await prepareDispatchAttachmentsAndLinks({
+        prompt: cleanPrompt,
+        attachments: body.attachments,
+        workDir,
+      });
+      // Persist-First, Recall-Last: recall happens AFTER SQLite task/mission rows are written
+      const wikiOut = useWiki
+        ? recallWikiNotes({
+            query: cleanPrompt,
+            projectName: resolvedProjName,
+            workDir,
+            model: effectiveModel,
+            botLocalOnly: workerLocalOnly,
+            pinnedIds: pinnedWikiIds,
+          })
+        : { promptBlock: "", notes: [], hasLocalOnlyRecall: false };
+      singleHopRecalledNotes = wikiOut.notes;
+      singleHopLocalTainted = wikiOut.hasLocalOnlyRecall;
+      const wikiAugment = wikiOut.promptBlock ? `\n\n${wikiOut.promptBlock}` : "";
+      const args = [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        INVOKE_SCRIPT,
+        "-CallerSource",
+        "LocalHud",
+        "-WorkingDirectory",
+        workDir,
+        "-HudUrl",
+        hudUrl,
+        "-HudTaskId",
+        taskId,
+      ];
+      if (botId) args.push("-Bot", botId);
+      else if (roleArg) args.push("-Role", roleArg);
+      args.push("-Model", effectiveModel);
+      if (bundle.openCodeFilePaths.length > 0) {
+        args.push("-AttachmentList", bundle.openCodeFilePaths.join("|"));
+      }
+      if (scan.risk_level === "low") args.push("-SkipHudGuardrail");
+      args.push("-TaskPromptStdin");
+
+      const child = spawn("powershell.exe", args, {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      child.stdout?.on("data", (chunk: Buffer) => {
+        outputTail = (outputTail + chunk.toString("utf-8")).slice(-12000);
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        outputTail = (outputTail + chunk.toString("utf-8")).slice(-12000);
+      });
+      try {
+        child.stdin?.write(
+          Buffer.from(
+            cleanPrompt + bundle.promptAugmentation + wikiAugment,
+            "utf-8"
+          )
+        );
+        child.stdin?.end();
+      } catch {
+        // stdin write failed; close/error handler finalizes task
+      }
+      child.on("close", (code) => finalize(code));
+      child.on("error", () => finalize(null));
+      if (child.pid) {
+        try {
+          db.prepare("UPDATE agent_tasks SET pid = ? WHERE id = ?").run(
+            child.pid,
+            taskId
+          );
+        } catch {
+          // Non-fatal
+        }
+      }
+    } catch (err) {
+      outputTail = err instanceof Error ? err.message : String(err);
+      finalize(1);
     }
-  }
+  })();
 
   return {
     status: 202,
-    payload: { ok: true, task_id: taskId, executor, bot_id: botId, is_private: isPriv },
+    payload: {
+      ok: true,
+      task_id: taskId,
+      mission_id: missionId,
+      executor,
+      bot_id: botId,
+      is_private: isPriv,
+    },
   };
 }

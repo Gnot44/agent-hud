@@ -129,6 +129,72 @@ export interface AgentHeartbeat {
   last_seen_at: string;
 }
 
+export type MissionSourceChannel = "orbit_ui" | "antigravity" | "opencode";
+
+export type MissionLifecycleStatus =
+  | "running"
+  | "awaiting_approval"
+  | "completed"
+  | "failed"
+  | "killed";
+
+export interface WikiRecalledNoteMeta {
+  id: string;
+  slug?: string;
+  title: string;
+  project: string;
+  type: string;
+  privacy_tier: "local_only" | "cloud_safe";
+  hop: 0 | 1;
+}
+
+export interface MissionTrailStep {
+  step: number;
+  kind: "lead_plan" | "consult" | "synthesize" | "ide_rollup";
+  actor: string;
+  model?: string | null;
+  status: "running" | "done" | "failed";
+  summary: string;
+  question?: string | null;
+  answer?: string | null;
+  recalled_notes?: WikiRecalledNoteMeta[];
+  recalled_count?: number;
+  local_tainted?: boolean;
+  started_at?: string;
+  finished_at?: string | null;
+}
+
+export interface MissionNextHandoff {
+  target: string;
+  reason: string;
+}
+
+export interface AgentMission {
+  id: string;
+  root_task_id: string | null;
+  source_channel: MissionSourceChannel;
+  title: string;
+  user_prompt: string;
+  lead_target: string;
+  lead_bot_id: string | null;
+  lead_executor: AgentName;
+  lead_model: string;
+  project_name: string | null;
+  working_dir: string;
+  auto_consult: boolean;
+  status: MissionLifecycleStatus;
+  current_step: number;
+  total_steps: number;
+  step_label: string;
+  steps: MissionTrailStep[];
+  report_md: string;
+  next_handoffs: MissionNextHandoff[];
+  is_private: boolean;
+  started_at: string;
+  finished_at: string | null;
+  duration_ms: number | null;
+}
+
 export interface HudSnapshot {
   tasks: AgentTask[];
   telemetry: AgentTelemetry[];
@@ -137,6 +203,7 @@ export interface HudSnapshot {
   serverTime: string;
   roleConfigs?: Record<string, string>;
   scoreSummary?: Record<string, { avgScore: number; count: number }>;
+  missions?: AgentMission[];
 }
 
 export type RoutineScheduleKind = "daily" | "weekdays" | "weekly" | "interval";

@@ -1777,7 +1777,13 @@ def run_collector(
             if now_ts - last_hb >= 5.0:
                 conv_id = current_file.parents[2].name if current_file else None
                 ag_st = tailer._ag_status
-                if ag_st == "working" and (now_ts - tailer._last_ag_activity_ts) > 25.0:
+                has_in_progress_step = any(
+                    str(s.get("status") or "") == "in_progress"
+                    for s in tailer._mission_steps
+                )
+                # Keep Antigravity working while thinking deeply (planner_idle flips to idle immediately when done)
+                ag_idle_timeout = 180.0 if has_in_progress_step else 90.0
+                if ag_st == "working" and (now_ts - tailer._last_ag_activity_ts) > ag_idle_timeout:
                     ag_st = "idle"
                     tailer._ag_status = "idle"
                 swept = sweep_stale_running_tasks(

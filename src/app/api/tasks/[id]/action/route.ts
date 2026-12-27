@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { applyTaskAction, getDb } from "@/lib/db";
 import { abortDirectApiTask } from "@/lib/direct-api-runner";
+import { abortMissionByTaskOrMissionId } from "@/lib/mission-runner";
 import { isLanGatewayRequest } from "@/lib/lan-auth";
 import { verifyLocalMutationRequest } from "@/lib/request-guard";
 import type { TaskActionType } from "@/lib/types";
@@ -52,6 +53,7 @@ export async function POST(
 
   if (body.action === "kill" || body.action === "reject") {
     abortDirectApiTask(id);
+    abortMissionByTaskOrMissionId(id);
   }
 
   return NextResponse.json({ ok: true, task: updated });

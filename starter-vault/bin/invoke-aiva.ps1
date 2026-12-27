@@ -15,11 +15,12 @@ param(
     [string]$Model = $(if ($env:AIVA_MODEL) { $env:AIVA_MODEL } else { 'aiva/qwen3.8-flash-next' }),
     [string]$WorkingDirectory = (Get-Location).Path,
     [string]$SessionId = "",
-    [ValidateSet("Builder", "QA", "Critic")]
+    [ValidateSet("Builder", "QA", "Critic", "Chief")]
     [string]$Role = "Builder",
     [string]$HudUrl = $(if ($env:AGENT_HUD_URL) { $env:AGENT_HUD_URL } else { 'http://127.0.0.1:3000' }),
     [string]$HudTaskId = "",
     [string]$CallerSource = "",
+    [string]$AttachmentList = "",
     [switch]$FreshSession,
     [switch]$DeletePromptFile,
     [switch]$SkipHudGuardrail
@@ -33,6 +34,16 @@ try {
     [Console]::OutputEncoding = $utf8NoBom
 } catch {
     # Non-interactive host without console handle
+}
+
+# --- Auto-expose Google-signed Antigravity plugin_bin CLIs (e.g. gsheets) to OpenCode ---
+$agyPluginBinRoot = Join-Path $HOME '.gemini\antigravity\plugin_bin'
+if (Test-Path -LiteralPath $agyPluginBinRoot) {
+    foreach ($pDir in @(Get-ChildItem -LiteralPath $agyPluginBinRoot -Directory -ErrorAction SilentlyContinue)) {
+        if ($env:PATH -notlike "*$($pDir.FullName)*") {
+            $env:PATH = "$($pDir.FullName);$env:PATH"
+        }
+    }
 }
 
 function Repair-Utf8Mojibake {
@@ -75,7 +86,8 @@ function Repair-Utf8Mojibake {
 }
 
 function Test-SnapExcluded([string]$RelPath) {
-    # Never snapshot or back up secrets / credential material or transient prompt files
+    # Never snapshot or back up secrets / credential material or transient prompt/attachment files
+    if ($RelPath -like '.orbit-attachments*') { return $true }
     $name = Split-Path -Leaf $RelPath
     if ($name -like '.aiva-prompt*') { return $true }
     if ($name -like '.env*') { return $true }
@@ -760,9 +772,90 @@ try {
     $env:AIVA_CALL_DEPTH = [string]($depth + 1)
 
     $IsIsolatedRole = ($Role -eq "QA" -or $Role -eq "Critic")
+    $RoleTitle = if ($Bot) { "[BOT-$Bot] $projName" } else { "[AIVA-$Role] $projName" }
+
+    # Resolve existing project-scoped OpenCode session upfront so [BOT PROFILE] and
+    # [HISTORICAL PITFALL NOTES] are injected ONLY on Turn 1 (or when bot.md changes),
+    # never duplicated on every resumed turn of an ongoing session.
+    $targetSessionId = $null
+    if (-not [string]::IsNullOrWhiteSpace($SessionId)) {
+        $targetSessionId = $SessionId
+    } elseif ((-not $IsIsolatedRole) -and (-not ($Bot -and $botMemoryPolicy -eq 'zero_memory')) -and (-not $FreshSession)) {
+        try {
+            $escapedProj = [regex]::Escape($projName)
+            $titleTag = [regex]::Escape($(if ($Bot) { "[BOT-$Bot]" } else { "[AIVA-Builder]" }))
+            $sessLines = & $opencodeCli session list -n 50 2>$null
+            foreach ($ln in $sessLines) {
+                if ($ln -match "^(ses_\S+)\s+$titleTag\s+$escapedProj(?=\t|\s{2,}|`$)") {
+                    $targetSessionId = $Matches[1]
+                    break
+                }
+            }
+        }
+        catch {
+            $targetSessionId = $null
+        }
+    }
+    $isResumingSession = -not [string]::IsNullOrWhiteSpace($targetSessionId)
+
+    $stampDir = if ($env:AGENT_HUD_MEMORY_ROOT) { Join-Path $env:AGENT_HUD_MEMORY_ROOT 'session-stamps' } else { Join-Path $HOME '.gemini\memory\session-stamps' }
+    $latestStampKey = if ($Bot) { "latest-bot-$Bot-$safeProjSlug.sha" } else { "latest-role-$Role-$safeProjSlug.sha" }
+    $latestStampFile = Join-Path $stampDir $latestStampKey
+    $sessStampFile = if ($isResumingSession) { Join-Path $stampDir ("sess-" + ($targetSessionId -replace '[^A-Za-z0-9_-]', '_') + ".sha") } else { $null }
+
+    $profileBlock = $null
+    $profileSha = ''
+    if ($Bot) {
+        $skillList = if ($botSkills.Count -gt 0) { $botSkills -join ', ' } else { 'none' }
+        $exclHint = if ($botExclusiveSkillFiles.Count -gt 0) { " | Bot-Exclusive Skill Files: " + ($botExclusiveSkillFiles -join '; ') } else { "" }
+        $profileBlock = "[BOT PROFILE: $botName | Assigned Skills: $skillList$exclHint] $personaBody"
+        $shaEngine = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hashBytes = $shaEngine.ComputeHash($utf8NoBom.GetBytes($profileBlock))
+            $profileSha = ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToLower()
+        }
+        finally {
+            $shaEngine.Dispose()
+        }
+    }
+
+    $shouldInjectProfile = $false
+    if ($Bot -and (-not $isFeedback)) {
+        if (-not $isResumingSession) {
+            $shouldInjectProfile = $true
+        } else {
+            $recordedSha = $null
+            if ($sessStampFile -and (Test-Path -LiteralPath $sessStampFile)) {
+                $recordedSha = ([string](Get-Content -LiteralPath $sessStampFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)).Trim()
+            } elseif (Test-Path -LiteralPath $latestStampFile) {
+                $recordedSha = ([string](Get-Content -LiteralPath $latestStampFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)).Trim()
+            }
+            if ($recordedSha -and ($recordedSha -ne $profileSha)) {
+                $shouldInjectProfile = $true
+            }
+        }
+        if ($profileSha) {
+            try {
+                if (-not (Test-Path -LiteralPath $stampDir)) {
+                    $null = New-Item -ItemType Directory -Path $stampDir -Force
+                }
+                if ((-not $isResumingSession) -or $shouldInjectProfile) {
+                    [System.IO.File]::WriteAllText($latestStampFile, $profileSha, $utf8NoBom)
+                }
+                if ($sessStampFile) {
+                    [System.IO.File]::WriteAllText($sessStampFile, $profileSha, $utf8NoBom)
+                }
+            }
+            catch {
+                # Stamp persistence is best-effort only
+            }
+        }
+    }
+
     Write-Host "======================================================================" -ForegroundColor Cyan
     $botTag = if ($Bot) { "BOT: $Bot | " } else { "" }
-    Write-Host "  Delegating Task to AIVA [$Role] ($Model) | ${botTag}Dir: $WorkingDirectory" -ForegroundColor Cyan
+    $sessModeTag = if ($isResumingSession) { " | Resume: $targetSessionId" } else { " | New Session" }
+    Write-Host "  Delegating Task to AIVA [$Role] ($Model) | ${botTag}Dir: $WorkingDirectory$sessModeTag" -ForegroundColor Cyan
     Write-Host "======================================================================" -ForegroundColor Cyan
     $SafePrompt = $TaskPrompt.Replace('"', "'").Replace('->', '=>')
     if ($Role -eq "QA") {
@@ -771,15 +864,13 @@ try {
         $SafePrompt = "[ROLE: AIVA #3 CRITIC/ARCHITECT ADVISOR - Strictly read-only brainstorming, 2nd opinion, codebase grounding, devil's advocate, and root-cause analysis. Do NOT modify project source files.] " + $SafePrompt
     }
 
-    # --- Bot Persona & Capped Memory Injection (NEVER on feedback turns; QA/Critic = zero memory) ---
+    # --- Bot Persona & Capped Memory Injection (Turn 1 or bot.md edit only; NEVER on feedback turns; QA/Critic = zero memory) ---
     if (-not $isFeedback) {
         $inject = @()
-        if ($Bot) {
-            $skillList = if ($botSkills.Count -gt 0) { $botSkills -join ', ' } else { 'none' }
-            $exclHint = if ($botExclusiveSkillFiles.Count -gt 0) { " | Bot-Exclusive Skill Files: " + ($botExclusiveSkillFiles -join '; ') } else { "" }
-            $inject += "[BOT PROFILE: $botName | Assigned Skills: $skillList$exclHint] $personaBody"
+        if ($shouldInjectProfile -and $profileBlock) {
+            $inject += $profileBlock
         }
-        if (($Role -eq 'Builder') -and ($botMemoryPolicy -ne 'zero_memory') -and (Test-Path -LiteralPath $memFile)) {
+        if ((-not $isResumingSession) -and ($Role -eq 'Builder') -and ($botMemoryPolicy -ne 'zero_memory') -and (Test-Path -LiteralPath $memFile)) {
             $memBytes = [System.IO.File]::ReadAllBytes($memFile)
             if ($memBytes.Length -gt 2048) { $memBytes = $memBytes[0..2047] }
             $memText = $utf8NoBom.GetString($memBytes).Trim()
@@ -872,44 +963,30 @@ try {
         }
     }
 
-    $RoleTitle = if ($Bot) { "[BOT-$Bot] $projName" } else { "[AIVA-$Role] $projName" }
-
     # --- Pre/Post-Turn Surgical Snapshot (Builder, non-feedback, git worktree only) ---
     $doSnap = ($Role -eq 'Builder') -and (-not $isFeedback)
     $preSnap = $null
     if ($doSnap) { $preSnap = Get-GitTurnState $WorkingDirectory }
 
+    $fileArgs = @()
+    if (-not [string]::IsNullOrWhiteSpace($AttachmentList)) {
+        foreach ($af in ($AttachmentList -split '\|')) {
+            $cleanAf = $af.Trim()
+            if ($cleanAf -and (Test-Path -LiteralPath $cleanAf -PathType Leaf)) {
+                $fileArgs += @('--file', (Resolve-Path -LiteralPath $cleanAf).Path)
+            }
+        }
+    }
+
     try {
-        if (-not [string]::IsNullOrWhiteSpace($SessionId)) {
-            $null | & $opencodeCli run --session $SessionId --model $Model --auto -- $SafePrompt
+        if ($isResumingSession) {
+            $null | & $opencodeCli run --session $targetSessionId --model $Model --auto @fileArgs -- $SafePrompt
         } elseif ($IsIsolatedRole -or ($Bot -and $botMemoryPolicy -eq 'zero_memory')) {
             # Strictly fresh, archived session for QA/Critic and zero-memory bots:
             # zero memory of Builder/other roles and invisible to session lists
-            $null | & $opencodeCli run --archived --title $RoleTitle --model $Model --auto -- $SafePrompt
+            $null | & $opencodeCli run --archived --title $RoleTitle --model $Model --auto @fileArgs -- $SafePrompt
         } else {
-            # Strict project-scoped session lookup: NEVER use blind --continue or cross-project sessions
-            $sid = $null
-            if (-not $FreshSession) {
-                try {
-                    $escapedProj = [regex]::Escape($projName)
-                    $titleTag = [regex]::Escape($(if ($Bot) { "[BOT-$Bot]" } else { "[AIVA-Builder]" }))
-                    $sessLines = & $opencodeCli session list -n 50 2>$null
-                    foreach ($ln in $sessLines) {
-                        if ($ln -match "^(ses_\S+)\s+$titleTag\s+$escapedProj(?=\t|\s{2,}|`$)") {
-                            $sid = $Matches[1]
-                            break
-                        }
-                    }
-                }
-                catch {
-                    $sid = $null
-                }
-            }
-            if ($sid) {
-                $null | & $opencodeCli run --session $sid --model $Model --auto -- $SafePrompt
-            } else {
-                $null | & $opencodeCli run --title $RoleTitle --model $Model --auto -- $SafePrompt
-            }
+            $null | & $opencodeCli run --title $RoleTitle --model $Model --auto @fileArgs -- $SafePrompt
         }
     }
     finally {

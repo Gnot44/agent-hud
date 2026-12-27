@@ -1,7 +1,9 @@
 # Orbit Studio (`agent-hud`)
 
-A local, low-RAM **multi-team AI workspace & live operations studio** (`📡 Monitor` + `🏢 Team & Bots`).
+A local, low-RAM **multi-team AI workspace, autonomous mission board & Obsidian Second Brain studio** (`📡 Monitor` + `🏢 Team & Bots`).
 It passively watches AI agent activity (transcripts, task logs, OpenCode sessions),
+coordinates multi-department **Lead-Consult missions** with `.md` report export,
+recalls verified Thai/English domain facts from an **Obsidian Second Brain (`08-Knowledge-Wiki` + `FTS5 trigram`)** under a **4-Path Dynamic Privacy Taint Airlock**,
 enforces a pre-execution **guardrail gate & confidential `[CLOUD-LEAK AIRLOCK]`**,
 provides a built-in **`🔌 AI Models & API` Studio** (supporting both **Full-Agent OpenCode** and **zero-OpenCode `💬 Direct API` text/summary bots** with user-controlled **`🔒 Trusted LOCAL-ONLY`** gates),
 and visualizes every department in a procedural 3D pastel office campus — zero external 3D assets, zero cloud lock-in.
@@ -22,10 +24,15 @@ built-in `node:sqlite` (WAL)**.
 - **Streamlined Dual-Mode Workspace (`📡 Monitor` ⇄ `🏢 Team & Bots`)**:
   - **`📡 Monitor`:** Decluttered 3D stage + **Active Workers Bar** (shows only
     currently working bots with humanized activity descriptions, collapsing to
-    `🟢 All Standby` when idle), auto-collapsing **Guardrail Gate**, 50:50
-    **Work Orders / 1-Click Undo** & **Team Feed / Live Console**, and a safe
-    1-click **Workspace Picker Dropdown** (`🔒` private workspaces auto-locked
-    against cloud bots).
+    `🟢 All Standby` when idle), auto-collapsing **Guardrail Gate**, independent
+    dual-pane **Mission Board Workspace** (`รายการภารกิจ` with unread completion
+    badges, 1-command **`ประสานงานอัตโนมัติ`** Lead-Consult loop `[CONSULT: @bot]`
+    up to 3 rounds + `.md` report download + multi-target `[[NEXT_STEP]]`
+    handoffs, **`คลังความรู้ & Note`**, **1-Click Undo**, and **`บันทึกเทคนิค`**),
+    **`📎 แนบไฟล์` + `Ctrl+V` screenshot paste + Google Sheets `gsheets` CLI
+    auto-hints**, and a safe 1-click **Workspace Picker Dropdown** (auto-switches
+    to each bot's default `working_dir` and locks `🔒` private workspaces against
+    cloud bots).
   - **`🏢 Team & Bots` (6-Tab Studio):** `🤖 จัดการบอท` (unified **Core System
     Roles `BUILDER / QA / CRITIC`** + custom roster bots in one place with
     per-worker `🔒 LOCAL-ONLY` locks, 3-state `[🔒 LOCAL]` / `[🔒 อนุญาต Local]` /
@@ -60,11 +67,32 @@ built-in `node:sqlite` (WAL)**.
     `~/.gemini/orbit-providers.json` and enforced identically across all 5 TS +
     PowerShell layers). Approving any external/cloud model or provider requires
     acknowledging a generic risk confirmation Pop-up first.
-- **Universal Cross-Team Handoff (`↪ ส่งต่อ`)** — 1-click structured 5-point
-  handoff brief across any department (`Engineering ↪ Marketing ↪ Office`
-  Draft-Only) with 3D parcel flight animation, strictly blocking confidential
-  `office-ops` content (`Metadata-Only`) and avoiding noisy bot-to-bot group
-  chat loops.
+- **Local-First Obsidian Second Brain (`08-Knowledge-Wiki`), Saved Notes (`07-Saved-Notes`) & 4-Path Dynamic Taint Airlock**:
+  - **2-Stage Knowledge Separation:** `07-Saved-Notes/` stores bookmarked bot
+    replies for mobile reading (**Display-Only forever** so unverified chat never
+    auto-injects into future prompts; full CRUD + idempotent `ยกระดับเป็น Wiki`
+    via `promoted_wiki_id`), while `08-Knowledge-Wiki/<project>/` stores
+    `status: verified` domain facts alongside an **Obsidian Bases** database view
+    (`Knowledge-Base.base`) and mobile task queue (`05-Mobile-Inbox/`).
+  - **Zero-RAM Thai + English Recall (`node:sqlite` `FTS5 trigram`):** Incremental
+    `(mtime_ms, size_bytes)` index in `data/wiki_index.db` with overlapping
+    4-char Thai windows, 2-char `LIKE` fallback, 1-hop `[[WikiLinks]]` expansion,
+    inline `[[local_only]]` link scrubbing before Cloud calls, and a line-safe
+    `<= 2,500 B` prompt budget.
+  - **Persist-First / Recall-Last & 4-Path Taint Promotion:** Recalled Wiki text
+    is never persisted into SQLite task prompts; whenever a local bot recalls a
+    `local_only` Wiki note (`hasLocalOnlyRecall`), the mission/turn is marked
+    `local_tainted: true`, sealing all 4 downstream Cloud egress paths
+    (autonomous Cloud `[CONSULT]`, Cloud `[[NEXT_STEP]]` chips, manual
+    `↪ ส่งต่อ` brief generation, and UI Cloud handoff controls).
+- **Universal Bidirectional Cross-Team Handoff (`↪ ส่งต่อ`)** — 1-click structured
+  handoff brief from **both** `Work Orders` and `Live Console` across any
+  department in either direction (including reverse fact-checking loops like
+  `@marketing-strategist ↪ @qa (Read-Only) ↪ @content-copywriter`), extracting the
+  previous bot's cleaned answer (`<= 520` chars), auto-rewriting Clause-4
+  instructions when clicking a different `@bot` chip, auto-selecting the target
+  project in the `📁` Workspace Picker, animating 3D parcel flight across pods,
+  and strictly blocking confidential `office-ops` / `metadata_only` content.
 - **Passive Collectors, Guardrail Gate & `[CLOUD-LEAK AIRLOCK]`** — Python
   transcript watcher + read-only OpenCode Desktop poller (`?mode=ro`), Base64
   command guardrail (`rules/global-rules.json`), SHA-256 conflict-checked
@@ -86,22 +114,22 @@ flowchart LR
     end
 
     subgraph Storage["Local Storage (Outside Git)"]
-        DB[("SQLite WAL\ndata/agent_hud.db")]
+        DB[("SQLite WAL\ndata/agent_hud.db + wiki_index.db")]
         PROV["~/.gemini/orbit-providers.json\n+ orbit-projects.json + orbit-role-configs.json\n+ orbit-secrets/ (Write-Only)"]
     end
 
-    subgraph Engines["Execution Engines (@bot Dispatch)"]
+    subgraph Engines["Execution Engines (@bot Dispatch & Autonomous Missions)"]
         OC["🛠️ OpenCode CLI\n(Full Agent: files / shell / MCP)"]
         DIRECT["💬 Built-in Direct API Runner\n(Text / Summary Only • Zero OpenCode)"]
     end
 
     subgraph Next["Orbit Studio — Next.js 15 (127.0.0.1)"]
-        API["20 API routes\n/providers /projects /bots /models /dispatch /workspaces /snapshots /routines"]
-        HUD["📡 Monitor + 🏢 6-Tab Team & Bots Studio\nReact 19 + Three.js + /mobile Zero-3D"]
+        API["23 API routes\n/wiki /notes /attachments /providers /projects /bots /models /dispatch /workspaces /snapshots /routines"]
+        HUD["📡 Monitor (Mission Board + Wiki) + 🏢 6-Tab Team & Bots Studio\nReact 19 + Three.js + /mobile Zero-3D"]
     end
 
     subgraph Vault["AI Knowledge Vault (optional)"]
-        STARTER["starter-vault/ template"]
+        STARTER["starter-vault/ template\n(06-Bots + 07-Notes + 08-Wiki + .base)"]
         VPATH["~/.gemini/bin/.vault-path\n(fallback ~/.gemini/bots/)"]
     end
 
@@ -159,9 +187,12 @@ Copy `.env.example` to `.env` and adjust as needed (all variables are optional):
 | `GET` | `/api/stream` | Live SSE snapshot stream (`tasks`, `telemetry`, `heartbeats`, `ram`) |
 | `GET` / `POST` / `DELETE` | `/api/providers` | Desktop-only AI Providers & Write-Only API Key Studio (`opencode` + `direct_api` + `trusted_local` + connection test) |
 | `GET` / `POST` / `DELETE` | `/api/projects` | Desktop-only 3-tier Project Policy Studio (`standard` / `hybrid_cloud_plan` / `strict_local` + decoupled `metadata_only` in `~/.gemini/orbit-projects.json`; `403` on LAN) |
+| `GET` / `POST` / `DELETE` | `/api/wiki` | Desktop-only Obsidian Second Brain (`08-Knowledge-Wiki` CRUD, `FTS5 trigram` search, idempotent Saved-Note promotion & `05-Mobile-Inbox` queue; `403` on LAN) |
+| `GET` / `POST` / `DELETE` | `/api/notes` | Display-only `07-Saved-Notes` bookmark CRUD & scoped pathspec Vault Git sync |
+| `POST` | `/api/attachments` | Desktop-only file & `Ctrl+V` clipboard screenshot upload to git-ignored `data/attachments/` (`403` on LAN) |
 | `GET` / `POST` / `DELETE` | `/api/bots` | 2-way `bot.md` roster CRUD, presets, department blueprints & safe markdown importer |
-| `GET` / `POST` | `/api/models` | Multi-provider model catalog (`V1`+`V2` OpenCode + Orbit providers) & 2-way per-bot/role model switcher |
-| `GET` / `POST` | `/api/memory` | `<= 2 KB` capped bot/project memory editor (enforces `400` on `zero_memory` auditor bots) |
+| `GET` / `POST` | `/api/models` | Non-blocking SWR multi-provider model catalog (`V1`+`V2` OpenCode + Orbit providers) & 2-way per-bot/role model switcher |
+| `GET` / `POST` / `DELETE` | `/api/memory` | `<= 2 KB` capped bot/project memory CRUD with empty-directory cleanup (enforces `400` on `zero_memory` auditor bots) |
 | `POST` | `/api/dispatch` | Human-gated `@bot` dispatch (routes to `invoke-aiva.ps1` or built-in `direct-api-runner.ts`) |
 | `GET` | `/api/dispatch/ephemeral` | Desktop-only RAM-ephemeral viewer for confidential `direct_api` replies (`403` on LAN; zero SQLite persistence) |
 | `GET` | `/api/workspaces` | Desktop-only safe Workspace Picker discovery (`isSafeWorkingDirectory` containment; `403` on LAN) |
@@ -182,16 +213,16 @@ Copy `.env.example` to `.env` and adjust as needed (all variables are optional):
 ├── db/schema.sql         # SQLite WAL schema
 ├── rules/                # global-rules.json (Base64 patterns) + privacy-config.json
 ├── scripts/              # run-hud.mjs (loopback + opt-in --lan gateway), init-vault.mjs
-├── src/app/              # Next.js 15 App Router (Desktop /, Mobile /mobile, 19 /api/* routes)
-├── src/components/       # 3D stage, Team & Bots 5-tab studio, providers studio, waterfall, split terminal
-├── src/lib/              # db, providers-registry, direct-api-runner, dispatch-runner, workspaces, 3D scene
-└── starter-vault/        # Portable AI knowledge vault template (rules, bots, pure-ASCII invoke/sync scripts)
+├── src/app/              # Next.js 15 App Router (Desktop /, Mobile /mobile, 23 /api/* routes)
+├── src/components/       # 3D stage, Mission Board, Second Brain & Notes panel, 6-tab Team & Bots studio, projects/providers/memory studios
+├── src/lib/              # db, mission-runner, wiki-parser/index/recall, notes-vault, attachments, projects/providers registries, direct-api/dispatch runners, handoff-brief, 3D scene
+└── starter-vault/        # Portable AI knowledge vault template (rules, bots, 07-Saved-Notes, 08-Knowledge-Wiki + Knowledge-Base.base, pure-ASCII invoke/sync + EDR guard plugin)
 ```
 
 ## Development
 
 ```bash
-npm run check      # typecheck + Python unit tests (95) + Vitest (185 across 18 suites)
+npm run check      # typecheck + Python unit tests (98) + Vitest (228 across 24 suites)
 npm run build      # production Next.js build
 npm run test:py    # Python collector & privacy unit tests
 npm test           # Vitest integration & security tests
@@ -199,7 +230,8 @@ npm test           # Vitest integration & security tests
 
 ## Security notes
 
-- All state-mutating routes enforce loopback/Origin CSRF checks (`verifyLocalMutationRequest`), and sensitive configuration routes (`/api/providers`, `/api/models`, `/api/workspaces`, `/api/dispatch/ephemeral`, `edit` task action) are strictly **Desktop-only (`403` over `--lan`)**.
+- All state-mutating routes enforce loopback/Origin CSRF checks (`verifyLocalMutationRequest`), and sensitive configuration routes (`/api/wiki`, `/api/attachments`, `/api/projects`, `/api/providers`, `/api/models`, `/api/workspaces`, `/api/dispatch/ephemeral`, `edit` task action) are strictly **Desktop-only (`403` over `--lan`)**.
+- **4-Path Dynamic Taint Airlock (`08-Knowledge-Wiki`):** Folder path overrides YAML frontmatter (`office-ops` / `strict_local` forces `privacy_tier: local_only`), recalled Wiki content uses Persist-First / Recall-Last (never written to SQLite prompt columns), inline `[[local_only]]` WikiLinks are scrubbed before Cloud calls, and recalling any `local_only` Wiki note marks the turn/mission `local_tainted: true` to block Cloud consultants and Cloud cross-team handoffs.
 - **Write-Only API Keys:** Provider secrets are stored outside the repository and outside SQLite (`~/.gemini/orbit-secrets/`), never echoed by any `GET` endpoint, and never written in plaintext into `opencode.json`.
 - **`[CLOUD-LEAK AIRLOCK]` (`exit 5`) & `[LOCAL-ONLY GUARD]` (`exit 2`):** Confidential `local_only` bots and `private_projects` are blocked from Cloud AI IDE ancestor processes and restricted to built-in local prefixes or providers explicitly marked `🔒 Trusted LOCAL-ONLY` by the operator.
 - The OpenCode Desktop poller opens `opencode.db` strictly read-only (`?mode=ro`) and never terminates Desktop daemons.

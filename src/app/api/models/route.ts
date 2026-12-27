@@ -22,6 +22,7 @@ import {
   detectOpenCodeCliInstalled,
   getProviderTrustSummary,
   readOpenCodeAndOrbitCatalog,
+  refreshOpenCodeLiveModelsAsync,
 } from "@/lib/providers-registry";
 
 export const dynamic = "force-dynamic";
@@ -49,8 +50,11 @@ export async function GET(req: NextRequest) {
   }
 
   const forceRefresh = req.nextUrl.searchParams.get("refresh") === "1";
+  if (forceRefresh) {
+    await refreshOpenCodeLiveModelsAsync(true);
+  }
   const { providers, connectedProviders, opencodeLiveProviders } =
-    readOpenCodeAndOrbitCatalog({ forceRefresh });
+    readOpenCodeAndOrbitCatalog({ forceRefresh: false });
   const trust = getProviderTrustSummary();
   const opencodeInstalled = detectOpenCodeCliInstalled();
 

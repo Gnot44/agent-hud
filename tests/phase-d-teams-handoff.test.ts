@@ -7,7 +7,13 @@ import { tmpdir } from 'node:os';
 import { GET as botsGet, POST as botsPost } from '@/app/api/bots/route';
 import { POST as memoryPost } from '@/app/api/memory/route';
 import { PRESET_BOTS, inferBotTeam, scanForInjection } from '@/lib/bots';
-import { buildCrossTeamHandoffBrief, isRedactedOrPrivateText, parseTaskHandoffContext } from '@/lib/handoff-brief';
+import {
+  buildCrossTeamHandoffBrief,
+  extractCleanReplySummary,
+  isRedactedOrPrivateText,
+  parseTaskHandoffContext,
+  rewriteHandoffTarget,
+} from '@/lib/handoff-brief';
 
 let baseDir: string;
 let botsRoot: string;
@@ -278,5 +284,115 @@ describe('Phase D — parseTaskHandoffContext (1-Click Work Order Handoff)', () 
     });
     expect(brief).toContain('Metadata-Only');
     expect(brief).not.toContain('Inbox triage');
+  });
+
+  it('prefers actual completion replyOutput over input command_payload for reverse handoffs (Marketing -> @qa -> Copywriter)', () => {
+    const rawReply = [
+      '======================================================================',
+      '  Delegating Task to AIVA [QA] | Dir: D:\\Pro-manage\\agent-hud',
+      '======================================================================',
+      '> build · qwen3.8-flash-next',
+      '→ Read src/lib/workshop-scene.ts',
+      '✱ Grep "ROSTER_MAX_VISIBLE" in src/lib · 1 match',
+      '1) Undo snapshot cap = 512 KB (SHA-256 checked).',
+      '2) Max visible Chibi roster bots on 3D stage = 24 bots + 5 core roles.',
+      '3) Project policies = standard, hybrid_cloud_plan, strict_local.',
+    ].join('\n');
+
+    const ctx = parseTaskHandoffContext(
+      {
+        title: '[agent-hud] @qa Verify product truth',
+        executor: 'aiva_qa',
+        command_payload: 'Original input question that should NOT overwrite the verified answer',
+      },
+      rawReply
+    );
+    expect(ctx.projectName).toBe('agent-hud');
+    expect(ctx.technicalSummary).toContain('512 KB');
+    expect(ctx.technicalSummary).toContain('24 bots');
+    expect(ctx.technicalSummary).toContain('hybrid_cloud_plan');
+    expect(ctx.technicalSummary).not.toContain('Delegating Task to AIVA');
+    expect(ctx.technicalSummary).not.toContain('→ Read');
+    expect(ctx.technicalSummary).not.toContain('Original input question');
+
+    // Redacted replyOutput still triggers strict Metadata-Only protection
+    const privCtx = parseTaskHandoffContext(
+      {
+        title: '[agent-hud] Task',
+        executor: 'aiva',
+        command_payload: 'safe input',
+      },
+      '[office-ops] leaked reply'
+    );
+    expect(privCtx.isPrivate).toBe(true);
+    expect(privCtx.technicalSummary).toBe('');
+  });
+
+  it('rewriteHandoffTarget swaps BOTH leading @slug and Clause-4 department instructions without tripping scanForInjection', () => {
+    const mktBrief = buildCrossTeamHandoffBrief({
+      sourceLabel: '@marketing-strategist',
+      targetBotSlug: 'marketing-strategist',
+      projectName: 'agent-hud',
+      featureTitle: '3 Product Truth Questions',
+      technicalSummary: 'Q1: Undo cap? Q2: Max Chibi bots? Q3: Project policy modes?',
+    });
+    expect(mktBrief).toContain('[ใบส่งมอบงานข้ามทีมจาก @marketing-strategist (agent-hud)]');
+    expect(mktBrief).not.toContain('AIVA BUILDER/');
+    expect(scanForInjection(mktBrief)).toEqual([]);
+
+    const toQa = rewriteHandoffTarget(mktBrief, 'qa');
+    expect(toQa.startsWith('@qa ')).toBe(true);
+    expect(toQa).toContain('Read-Only');
+    expect(toQa).toContain('ไม่ต้องรันเทสต์โค้ด');
+    expect(toQa).toContain('ดึงข้อเท็จจริงมาตอบคำถาม');
+    expect(toQa).not.toContain('3 มุมมอง');
+    expect(toQa.length).toBeLessThanOrEqual(900);
+    expect(scanForInjection(toQa)).toEqual([]);
+
+    // Engineering/Builder handoff to @qa gets the dual-capable Read-Only code/spec QA wording
+    const engToQa = buildCrossTeamHandoffBrief({
+      sourceLabel: 'AIVA BUILDER',
+      targetBotSlug: 'qa',
+      projectName: 'agent-hud',
+      featureTitle: 'Add expandable reply viewer',
+      technicalSummary: `${'Updated split-terminal feed card with expandable full reply. '.repeat(12)}`,
+      filesChanged: 2,
+    });
+    expect(engToQa.startsWith('@qa ')).toBe(true);
+    expect(engToQa).toContain('Read-Only');
+    expect(engToQa).toContain('ตรวจคุณภาพและรันชุดทดสอบ');
+    expect(engToQa.length).toBeLessThanOrEqual(900);
+    expect(scanForInjection(engToQa)).toEqual([]);
+
+    // Rewriting a max-length Marketing brief to @qa still stays <= 900 chars
+    const maxMkt = buildCrossTeamHandoffBrief({
+      sourceLabel: 'AIVA BUILDER/@marketing-strategist',
+      targetBotSlug: 'marketing-strategist',
+      projectName: 'fleet-pm',
+      featureTitle: 'สำรวจตลาด Fleet ในประเทศไทยและจุดเด่นสินค้า',
+      technicalSummary: `${'ขอข้อมูลสเปกจริงของระบบติดตามรถ Fleet และโมดูลแจ้งเตือนซ่อมบำรุง '.repeat(12)}`,
+    });
+    const rewrittenMaxQa = rewriteHandoffTarget(maxMkt, 'qa');
+    expect(rewrittenMaxQa.length).toBeLessThanOrEqual(900);
+    expect(rewrittenMaxQa).toContain('ไม่ต้องรันเทสต์โค้ด');
+
+    const toOffice = rewriteHandoffTarget(toQa, 'executive-secretary');
+    expect(toOffice.startsWith('@executive-secretary ')).toBe(true);
+    expect(toOffice).toContain('Draft-Only');
+    expect(scanForInjection(toOffice)).toEqual([]);
+
+    const backToCopy = rewriteHandoffTarget(toOffice, 'content-copywriter');
+    expect(backToCopy.startsWith('@content-copywriter ')).toBe(true);
+    expect(backToCopy).toContain('3 มุมมอง');
+    expect(scanForInjection(backToCopy)).toEqual([]);
+
+    // Plain non-brief @mention prompts only swap the leading @slug
+    expect(rewriteHandoffTarget('@builder run tests', 'qa')).toBe('@qa run tests');
+
+    // Long outputs preserve the tail conclusion up to 520 chars
+    const longOut = `${'intro '.repeat(120)}FINAL_VERIFIED_FACT_24_BOTS`;
+    const cleaned = extractCleanReplySummary(longOut, 520);
+    expect(cleaned.length).toBeLessThanOrEqual(520);
+    expect(cleaned).toContain('FINAL_VERIFIED_FACT_24_BOTS');
   });
 });

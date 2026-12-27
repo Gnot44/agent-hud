@@ -33,10 +33,17 @@ export async function GET(req: NextRequest) {
           const db = getDb();
           const snap = getHudSnapshot(db, { agent, limit: 200 });
           // Include every agent's status + last_seen_at so Chief/QA/Critic-only updates push immediately
+          const topMission = snap.missions?.[0];
           const sig = [
             snap.maxTelemetryId,
             snap.tasks.length,
             snap.tasks[0]?.status ?? "",
+            snap.missions?.length ?? 0,
+            topMission?.id ?? "",
+            topMission?.status ?? "",
+            topMission?.current_step ?? 0,
+            topMission?.step_label ?? "",
+            topMission?.finished_at ?? "",
             snap.heartbeats.antigravity.status,
             snap.heartbeats.antigravity.last_seen_at,
             snap.heartbeats.aiva.status,

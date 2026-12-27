@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Phase C C.3 — Desktop Routines tab: list, create and control
+ * Phase C C.3 / Redesigned Studio — Desktop Routines tab: list, create and control
  * paused-by-default scheduled routines (`agent_routines`).
  *
  * CRITICAL INVARIANTS: zero `three` imports, zero raw HTML injection.
@@ -11,10 +11,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CalendarClock,
   Loader2,
+  Lock,
+  Pause,
   Play,
   Plus,
   RefreshCw,
   Trash2,
+  X,
   Zap,
 } from "lucide-react";
 import type { AgentRoutine, RoutineScheduleKind } from "@/lib/types";
@@ -28,13 +31,13 @@ interface BotPill {
 const BUILTIN_TARGETS = ["builder", "qa", "critic"] as const;
 
 const WEEKDAY_LABELS = [
-  "Sunday",
-  "Monday",
-  "Tuesday",
-  "Wednesday",
-  "Thursday",
-  "Friday",
-  "Saturday",
+  "อาทิตย์",
+  "จันทร์",
+  "อังคาร",
+  "พุธ",
+  "พฤหัสบดี",
+  "ศุกร์",
+  "เสาร์",
 ] as const;
 
 const PRESET_MORNING_BRIEF = {
@@ -72,15 +75,18 @@ const EMPTY_FORM: RoutineFormState = {
 function scheduleSummary(routine: AgentRoutine): string {
   switch (routine.schedule_kind) {
     case "daily":
-      return `Daily ${routine.time_hm}`;
+      return `ทุกวัน เวลา ${routine.time_hm}`;
     case "weekdays":
-      return `Weekdays ${routine.time_hm}`;
+      return `จ.–ศ. เวลา ${routine.time_hm}`;
     case "weekly":
-      return `Weekly ${WEEKDAY_LABELS[routine.weekday] ?? "?"} ${routine.time_hm}`;
+      return `ทุกวัน${WEEKDAY_LABELS[routine.weekday] ?? "?"} เวลา ${routine.time_hm}`;
     case "interval":
-      return `Every ${routine.interval_minutes}m`;
+      return `ทุก ${routine.interval_minutes} นาที`;
   }
 }
+
+const FIELD_CLS =
+  "w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none";
 
 export function RoutinesPanel() {
   const [routines, setRoutines] = useState<AgentRoutine[]>([]);
@@ -122,10 +128,19 @@ export function RoutinesPanel() {
     })();
   }, [fetchRoutines]);
 
+  const botNameBySlug = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of bots) map.set(b.slug, b.name || b.slug);
+    return map;
+  }, [bots]);
+
   const targetOptions = useMemo(() => {
     const custom = bots
       .map((b) => b.slug)
-      .filter((slug) => !BUILTIN_TARGETS.includes(slug as (typeof BUILTIN_TARGETS)[number]));
+      .filter(
+        (slug) =>
+          !BUILTIN_TARGETS.includes(slug as (typeof BUILTIN_TARGETS)[number])
+      );
     return [...custom, ...BUILTIN_TARGETS];
   }, [bots]);
 
@@ -187,16 +202,20 @@ export function RoutinesPanel() {
         prompt,
       };
       if (form.schedule_kind === "interval") {
-        payload.interval_minutes = Math.max(5, Math.floor(Number(form.interval_minutes) || 0));
+        payload.interval_minutes = Math.max(
+          5,
+          Math.floor(Number(form.interval_minutes) || 0)
+        );
       } else {
         payload.time_hm = form.time_hm;
-        if (form.schedule_kind === "weekly") payload.weekday = Number(form.weekday);
+        if (form.schedule_kind === "weekly")
+          payload.weekday = Number(form.weekday);
       }
       if (form.working_dir.trim()) payload.working_dir = form.working_dir.trim();
       await postRoutine(payload);
       setShowForm(false);
       setForm(EMPTY_FORM);
-      setFeedback("สร้างตารางงานแล้ว (สถานะ Paused — กดเปิดใช้งานเองได้)");
+      setFeedback("สร้างตารางงานแล้ว (เริ่มในสถานะหยุดพัก — กดเปิดใช้งานเองได้)");
       await fetchRoutines();
     } catch (err) {
       setError(err instanceof Error ? err.message : "สร้างตารางงานไม่สำเร็จ");
@@ -212,7 +231,7 @@ export function RoutinesPanel() {
     setFeedback(null);
     try {
       await postRoutine({ ...PRESET_MORNING_BRIEF });
-      setFeedback("เพิ่มพรีเซ็ตเลขา Morning Brief แล้ว (สถานะ Paused)");
+      setFeedback("เพิ่มพรีเซ็ตเลขา Morning Brief แล้ว (สถานะหยุดพัก)");
       await fetchRoutines();
     } catch (err) {
       setError(err instanceof Error ? err.message : "เพิ่มพรีเซ็ตไม่สำเร็จ");
@@ -222,91 +241,146 @@ export function RoutinesPanel() {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
-      {/* Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => setShowForm((v) => !v)}
-          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors ${
-            showForm
-              ? "border-cyan-500/60 bg-cyan-950/70 text-cyan-200"
-              : "border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200"
-          }`}
-        >
-          <Plus className="h-3 w-3" />
-          New Routine
-        </button>
-        <button
-          type="button"
-          onClick={() => void addPreset()}
-          disabled={formBusy}
-          className="inline-flex items-center gap-1 rounded-md border border-violet-700/60 bg-violet-950/40 px-2 py-1 text-[10px] font-semibold text-violet-200 hover:border-violet-500/60 disabled:opacity-40"
-          title="สร้างตารางงานพรีเซ็ต: เลขาส่วนตัว Morning Briefing 08:30 จ.-ศ."
-        >
-          <Zap className="h-3 w-3" />
-          Preset: เลขา Morning Brief (08:30 จ.-ศ.)
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setLoading(true);
-            void fetchRoutines();
-          }}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-semibold text-slate-300 hover:border-slate-600 hover:text-slate-100"
-        >
-          <RefreshCw className="h-3 w-3" />
-          Refresh
-        </button>
+    <section
+      aria-label="ตั้งเวลาทำงานอัตโนมัติ"
+      className="overflow-hidden rounded-xl border border-slate-800 bg-[#0F1624]"
+    >
+      {/* Top header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/60 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h3 className="text-sm font-bold text-slate-100">
+            ตั้งเวลาทำงานอัตโนมัติ
+          </h3>
+          <span className="rounded-full bg-slate-800/90 px-2 py-0.5 text-xs font-medium text-slate-300">
+            {routines.length} รายการ
+          </span>
+          <span className="hidden text-xs text-slate-400 md:inline">
+            ทุกงานที่สร้างใหม่จะเริ่มในสถานะหยุดพัก (Paused) เสมอ เพื่อความปลอดภัย
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void addPreset()}
+            disabled={formBusy}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-950/50 px-2.5 py-1.5 text-xs font-semibold text-violet-200 hover:bg-violet-900/50 disabled:opacity-40"
+            title="สร้างตารางงานพรีเซ็ต: เลขาส่วนตัว Morning Briefing 08:30 จ.-ศ."
+          >
+            <Zap className="h-3.5 w-3.5" />
+            พรีเซ็ต: เลขา 08:30
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              void fetchRoutines();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-slate-600 hover:text-slate-100"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            รีเฟรช
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowForm((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-cyan-700"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            สร้างตารางงาน
+          </button>
+        </div>
       </div>
 
+      {/* Feedback / Error banners */}
       {feedback && (
-        <p className="shrink-0 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[10px] text-emerald-200">
-          {feedback}
-        </p>
+        <div className="flex items-center justify-between border-b border-emerald-500/30 bg-emerald-950/40 px-4 py-2 text-xs font-medium text-emerald-300">
+          <span>{feedback}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="opacity-70 hover:opacity-100"
+            aria-label="ปิดการแจ้งเตือน"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       )}
       {error && (
-        <p className="shrink-0 rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[10px] text-rose-200">
-          {error}
-        </p>
+        <div className="flex items-center justify-between border-b border-rose-500/30 bg-rose-950/40 px-4 py-2 text-xs font-medium text-rose-300">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="opacity-70 hover:opacity-100"
+            aria-label="ปิดข้อผิดพลาด"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       )}
 
-      {/* Compact creation form */}
+      {/* Creation drawer */}
       {showForm && (
         <form
-          className="shrink-0 rounded-lg border border-slate-700 bg-slate-900/70 p-2.5"
+          className="space-y-3 border-b border-slate-800 bg-slate-900/70 px-4 py-4"
           onSubmit={(e) => {
             e.preventDefault();
             void submitForm();
           }}
         >
-          <div className="grid grid-cols-2 gap-2">
-            <label className="flex flex-col gap-0.5 text-[10px] font-semibold text-slate-400">
-              Name
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-bold text-slate-100">
+              สร้างตารางงานอัตโนมัติใหม่
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowForm(false)}
+              className="text-xs text-slate-400 hover:text-slate-100"
+            >
+              ปิดฟอร์ม
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">
+                ชื่อตารางงาน
+              </label>
               <input
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                 maxLength={120}
-                placeholder="เช่น Morning Brief"
-                className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-normal text-slate-100 outline-none focus:border-cyan-500"
+                placeholder="เช่น สรุปอีเมลเช้าทุกวันจันทร์–ศุกร์"
+                className={FIELD_CLS}
               />
-            </label>
-            <label className="flex flex-col gap-0.5 text-[10px] font-semibold text-slate-400">
-              Target
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">
+                บอทผู้รับผิดชอบ
+              </label>
               <select
                 value={form.target}
-                onChange={(e) => setForm((f) => ({ ...f, target: e.target.value }))}
-                className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-normal text-slate-100 outline-none focus:border-cyan-500"
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, target: e.target.value }))
+                }
+                className={FIELD_CLS}
               >
                 {targetOptions.map((slug) => (
                   <option key={slug} value={slug}>
-                    @{slug}
+                    {botNameBySlug.get(slug)
+                      ? `${botNameBySlug.get(slug)} (@${slug})`
+                      : `@${slug}`}
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="flex flex-col gap-0.5 text-[10px] font-semibold text-slate-400">
-              Schedule
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">
+                รอบเวลา
+              </label>
               <select
                 value={form.schedule_kind}
                 onChange={(e) =>
@@ -315,160 +389,221 @@ export function RoutinesPanel() {
                     schedule_kind: e.target.value as RoutineScheduleKind,
                   }))
                 }
-                className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-normal text-slate-100 outline-none focus:border-cyan-500"
+                className={FIELD_CLS}
               >
-                <option value="weekdays">Weekdays (จ.-ศ.)</option>
-                <option value="daily">Daily</option>
-                <option value="weekly">Weekly</option>
-                <option value="interval">Interval</option>
+                <option value="weekdays">วันทำงาน (จ.–ศ.)</option>
+                <option value="daily">ทุกวัน</option>
+                <option value="weekly">รายสัปดาห์</option>
+                <option value="interval">วนซ้ำทุก N นาที</option>
               </select>
-            </label>
+            </div>
+
             {form.schedule_kind === "interval" ? (
-              <label className="flex flex-col gap-0.5 text-[10px] font-semibold text-slate-400">
-                Interval (minutes, ≥ 5)
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  ทุกกี่นาที (ขั้นต่ำ 5 นาที)
+                </label>
                 <input
                   type="number"
                   min={5}
                   step={5}
                   value={form.interval_minutes}
                   onChange={(e) =>
-                    setForm((f) => ({ ...f, interval_minutes: Number(e.target.value) }))
+                    setForm((f) => ({
+                      ...f,
+                      interval_minutes: Number(e.target.value),
+                    }))
                   }
-                  className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-normal text-slate-100 outline-none focus:border-cyan-500"
+                  className={FIELD_CLS}
                 />
-              </label>
+              </div>
             ) : (
-              <label className="flex flex-col gap-0.5 text-[10px] font-semibold text-slate-400">
-                Time (HH:MM)
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  เวลา (HH:MM)
+                </label>
                 <input
                   type="time"
                   value={form.time_hm}
-                  onChange={(e) => setForm((f) => ({ ...f, time_hm: e.target.value }))}
-                  className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-normal text-slate-100 outline-none focus:border-cyan-500"
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, time_hm: e.target.value }))
+                  }
+                  className={FIELD_CLS}
                 />
-              </label>
+              </div>
             )}
+
             {form.schedule_kind === "weekly" && (
-              <label className="flex flex-col gap-0.5 text-[10px] font-semibold text-slate-400">
-                Weekday
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  วันในสัปดาห์
+                </label>
                 <select
                   value={form.weekday}
                   onChange={(e) =>
                     setForm((f) => ({ ...f, weekday: Number(e.target.value) }))
                   }
-                  className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-normal text-slate-100 outline-none focus:border-cyan-500"
+                  className={FIELD_CLS}
                 >
                   {WEEKDAY_LABELS.map((label, idx) => (
                     <option key={label} value={idx}>
-                      {label}
+                      วัน{label}
                     </option>
                   ))}
                 </select>
-              </label>
+              </div>
             )}
-            <label className="flex flex-col gap-0.5 text-[10px] font-semibold text-slate-400">
-              Working dir (optional)
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">
+                โฟลเดอร์งาน (ไม่บังคับ)
+              </label>
               <input
                 value={form.working_dir}
                 onChange={(e) =>
                   setForm((f) => ({ ...f, working_dir: e.target.value }))
                 }
-                placeholder="D:\workspace\my-project"
-                className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-normal text-slate-100 outline-none focus:border-cyan-500"
+                placeholder="เช่น D:\Pro-manage\office-ops"
+                className={FIELD_CLS}
               />
-            </label>
+            </div>
           </div>
-          <label className="mt-2 flex flex-col gap-0.5 text-[10px] font-semibold text-slate-400">
-            Prompt
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-300">
+              คำสั่งที่ให้บอททำเมื่อถึงเวลา
+            </label>
             <textarea
               value={form.prompt}
-              onChange={(e) => setForm((f) => ({ ...f, prompt: e.target.value }))}
+              onChange={(e) =>
+                setForm((f) => ({ ...f, prompt: e.target.value }))
+              }
               rows={2}
-              placeholder="คำสั่งที่ส่งให้บอทเมื่อถึงเวลา..."
-              className="resize-y rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-normal text-slate-100 outline-none focus:border-cyan-500"
+              placeholder="พิมพ์คำสั่งให้บอททำงานอัตโนมัติ..."
+              className={`${FIELD_CLS} resize-y leading-5`}
             />
-          </label>
-          <div className="mt-2 flex items-center gap-2">
-            <button
-              type="submit"
-              disabled={formBusy}
-              className="inline-flex items-center gap-1 rounded-md bg-cyan-600 px-3 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
-            >
-              {formBusy && <Loader2 className="h-3 w-3 animate-spin" />}
-              Create Routine
-            </button>
-            <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-              สร้างในสถานะ Paused เสมอ (ต้องกดเปิดเอง)
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="text-xs text-slate-400">
+              ระบบจะสร้างในสถานะหยุดพัก (Paused) เสมอ คุณสามารถกดเปิดใช้งานเองเมื่อพร้อม
             </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowForm(false)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-slate-100"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                disabled={formBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+              >
+                {formBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                สร้างตารางงาน
+              </button>
+            </div>
           </div>
         </form>
       )}
 
-      {/* Routine list cards */}
+      {/* Column headers */}
+      {!loading && routines.length > 0 && (
+        <div className="hidden grid-cols-12 items-center gap-4 border-b border-slate-800/80 bg-slate-950/30 px-4 py-2 text-[11px] font-semibold text-slate-400 md:grid">
+          <div className="col-span-5">ชื่องาน &amp; บอท</div>
+          <div className="col-span-3">รอบเวลา &amp; ล่าสุด</div>
+          <div className="col-span-4 text-right">สถานะ &amp; ควบคุม</div>
+        </div>
+      )}
+
+      {/* Routine list */}
       {loading ? (
-        <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
-          <Loader2 className="h-3 w-3 animate-spin" />
+        <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-400">
+          <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
           กำลังโหลดตารางงาน...
-        </p>
+        </div>
       ) : routines.length === 0 ? (
-        <p className="text-[11px] text-slate-500">
-          ยังไม่มีตารางงานอัตโนมัติ — กด &quot;+ New Routine&quot; หรือพรีเซ็ตด้านบน
-        </p>
+        <div className="px-4 py-10 text-center">
+          <CalendarClock className="mx-auto h-7 w-7 text-slate-500" />
+          <p className="mt-2 text-sm font-medium text-slate-200">
+            ยังไม่มีตารางงานอัตโนมัติ
+          </p>
+          <p className="mt-1 text-xs text-slate-400">
+            กด “+ สร้างตารางงาน” หรือลองใช้ “พรีเซ็ต: เลขา 08:30” ด้านบนเพื่อเริ่มต้นได้ทันที
+          </p>
+        </div>
       ) : (
-        <div className="flex flex-col gap-1.5">
+        <div className="divide-y divide-slate-800/80">
           {routines.map((routine) => {
             const busy = busyId === routine.id;
+            const targetDisplay = botNameBySlug.get(routine.target);
             return (
               <div
                 key={routine.id}
-                className="rounded-lg border border-slate-800 bg-slate-900/60 p-2.5"
+                className="grid grid-cols-1 items-center gap-3 px-4 py-3.5 transition-colors hover:bg-slate-900/40 md:grid-cols-12 md:gap-4"
               >
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-semibold text-slate-100">
-                    {routine.name}
-                  </span>
-                  <span className="rounded-full bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300">
-                    @{routine.target}
-                  </span>
-                  {routine.is_private && (
-                    <span className="rounded bg-slate-700/60 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
-                      🔒 PRIVATE
+                {/* Col 1: Name + target */}
+                <div className="min-w-0 md:col-span-5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-sm font-bold text-slate-100">
+                      {routine.name}
                     </span>
-                  )}
+                    {routine.is_private && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/40 bg-violet-950/50 px-2 py-0.5 text-[10px] font-semibold text-violet-300">
+                        <Lock className="h-2.5 w-2.5" />
+                        ความลับ
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+                    <span>{targetDisplay ?? routine.target}</span>
+                    <span className="font-mono text-[11px] text-slate-500">
+                      @{routine.target}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Col 2: Schedule & run times */}
+                <div className="space-y-0.5 text-xs text-slate-300 md:col-span-3">
+                  <div className="inline-flex items-center gap-1.5 font-medium">
+                    <CalendarClock className="h-3.5 w-3.5 text-cyan-400" />
+                    {scheduleSummary(routine)}
+                  </div>
+                  <div className="flex flex-wrap gap-x-3 text-[11px] text-slate-500">
+                    {routine.next_run_at && (
+                      <span>
+                        รอบถัดไป:{" "}
+                        <span className="font-mono">
+                          {formatLocalTime(routine.next_run_at)}
+                        </span>
+                      </span>
+                    )}
+                    {routine.last_run_at && (
+                      <span>
+                        ล่าสุด:{" "}
+                        <span className="font-mono">
+                          {formatLocalTime(routine.last_run_at)}
+                        </span>
+                        {routine.last_status ? ` (${routine.last_status})` : ""}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Col 3: Status badge + controls */}
+                <div className="flex flex-wrap items-center justify-start gap-2 md:col-span-4 md:justify-end">
                   <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                       routine.enabled
-                        ? "bg-emerald-500/20 text-emerald-300"
-                        : "bg-amber-500/20 text-amber-300"
+                        ? "bg-emerald-600 text-white"
+                        : "border border-amber-500/50 bg-amber-950/50 text-amber-300"
                     }`}
                   >
-                    {routine.enabled ? "ACTIVE" : "PAUSED"}
+                    {routine.enabled ? "กำลังทำงาน" : "หยุดพัก"}
                   </span>
-                </div>
-                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-slate-400">
-                  <span className="inline-flex items-center gap-1">
-                    <CalendarClock className="h-2.5 w-2.5" />
-                    {scheduleSummary(routine)}
-                  </span>
-                  {routine.next_run_at && (
-                    <span>
-                      Next:{" "}
-                      <span className="font-mono">
-                        {formatLocalTime(routine.next_run_at)}
-                      </span>
-                    </span>
-                  )}
-                  {routine.last_run_at && (
-                    <span>
-                      Last:{" "}
-                      <span className="font-mono">
-                        {formatLocalTime(routine.last_run_at)}
-                      </span>
-                      {routine.last_status ? ` (${routine.last_status})` : ""}
-                    </span>
-                  )}
-                </div>
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
+
                   <button
                     type="button"
                     disabled={busy}
@@ -479,14 +614,21 @@ export function RoutinesPanel() {
                         enabled: !routine.enabled,
                       })
                     }
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold disabled:opacity-40 ${
-                      routine.enabled
-                        ? "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:border-amber-400/60"
-                        : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400/60"
-                    }`}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500/60 hover:text-cyan-200 disabled:opacity-40"
                   >
-                    {routine.enabled ? "Pause" : "Enable"}
+                    {routine.enabled ? (
+                      <>
+                        <Pause className="h-3 w-3" />
+                        หยุดพัก
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3 w-3" />
+                        เปิดใช้งาน
+                      </>
+                    )}
                   </button>
+
                   <button
                     type="button"
                     disabled={busy}
@@ -496,11 +638,12 @@ export function RoutinesPanel() {
                         id: routine.id,
                       })
                     }
-                    className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300 hover:border-sky-400/60 disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-950/50 px-2.5 py-1 text-xs font-semibold text-cyan-200 hover:bg-cyan-900/50 disabled:opacity-40"
                   >
-                    <Play className="h-2.5 w-2.5" />
-                    Run Now
+                    <Play className="h-3 w-3" />
+                    รันทันที
                   </button>
+
                   <button
                     type="button"
                     disabled={busy}
@@ -510,10 +653,11 @@ export function RoutinesPanel() {
                         id: routine.id,
                       })
                     }
-                    className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-300 hover:border-rose-400/60 disabled:opacity-40"
+                    className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-400 hover:border-rose-500/60 hover:text-rose-300 disabled:opacity-40"
+                    title={`ลบ ${routine.name}`}
+                    aria-label={`ลบ ${routine.name}`}
                   >
-                    <Trash2 className="h-2.5 w-2.5" />
-                    Delete
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
@@ -521,6 +665,6 @@ export function RoutinesPanel() {
           })}
         </div>
       )}
-    </div>
+    </section>
   );
 }

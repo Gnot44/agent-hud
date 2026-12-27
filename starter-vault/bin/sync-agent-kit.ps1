@@ -56,13 +56,27 @@ if (Test-Path -LiteralPath $VaultPath) {
 
 $budget = 24 * 1024
 # Construct banned secret prefixes dynamically so this script file never triggers self-scan
-# (generic patterns only - add your own leaked-secret prefixes here if needed)
+# Optional organization-specific prefixes live outside Git in ~/.gemini/vault-banned-patterns.json
 $banned = @(
     ('BEGIN ' + 'PRIVATE KEY'),
     ('BEGIN RSA ' + 'PRIVATE KEY'),
     ('gh' + 'p_'),
     ('github_' + 'pat_')
 )
+$localBannedFile = Join-Path $root '.gemini\vault-banned-patterns.json'
+if (Test-Path -LiteralPath $localBannedFile) {
+    try {
+        $localBannedJson = Get-Content -LiteralPath $localBannedFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($localBannedJson -and $localBannedJson.banned_prefixes) {
+            foreach ($bpItem in @($localBannedJson.banned_prefixes)) {
+                $bpStr = ([string]$bpItem).Trim()
+                if ($bpStr.Length -ge 4 -and ($banned -notcontains $bpStr)) {
+                    $banned += $bpStr
+                }
+            }
+        }
+    } catch { }
+}
 
 $vaultRules   = Join-Path $VaultPath '01-Global-Rules\GLOBAL-RULES.md'
 $customRoot   = Join-Path $VaultPath '02-Custom-Skills'

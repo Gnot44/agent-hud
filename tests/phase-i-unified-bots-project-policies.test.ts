@@ -1,4 +1,7 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -914,4 +917,184 @@ describe("Phase I — Unified Bots & 3-Tier Project Policy Registry", () => {
       fs.rmSync(scratchDir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("records @bot slug and resolved model (never 'handoff -> aiva:') in dispatch telemetry", async () => {
+    const botRes = await postBot(
+      new NextRequest("http://localhost:3000/api/bots", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          slug: "marketing-strategist",
+          name: "Marketing Strategist",
+          team: "marketing",
+          local_only: false,
+          model: "opencode/deepseek-v4.1-flash-free",
+          persona: "PMM strategist",
+        }),
+      })
+    );
+    expect(botRes.status).toBe(200);
+
+    const res = executeDispatch({
+      target: "marketing-strategist",
+      prompt: "สำรวจตลาด Fleet ในประเทศไทย",
+      dry_run: true,
+    });
+    expect(res.status).toBe(200);
+
+    const db = getDb();
+    const tel = db
+      .prepare(
+        `SELECT speech_summary, raw_payload FROM agent_telemetry WHERE task_id = ? AND event_type = 'handoff'`
+      )
+      .get(String(res.payload.task_id)) as {
+      speech_summary: string;
+      raw_payload: string;
+    };
+    expect(tel.speech_summary).toContain("handoff -> @marketing-strategist:");
+    expect(tel.speech_summary).not.toContain("handoff -> aiva:");
+    const raw = JSON.parse(tel.raw_payload) as {
+      bot_id?: string;
+      model?: string;
+    };
+    expect(raw.bot_id).toBe("marketing-strategist");
+    expect(raw.model).toBe("opencode/deepseek-v4.1-flash-free");
+  });
+
+  it("injects [BOT PROFILE] only on Turn 1 of a new session (skips on resumed turns unless bot.md changes)", async () => {
+    const scratchDir = path.join(process.cwd(), ".tmp-phase-i-profile-dedup");
+    fs.mkdirSync(scratchDir, { recursive: true });
+    spawnSync("git", ["init", "-q"], { cwd: scratchDir });
+    const mockVault = path.join(scratchDir, "vault");
+    const botDir = path.join(mockVault, "06-Bots-Roster", "test-dedup");
+    const memRoot = path.join(scratchDir, "memory");
+    fs.mkdirSync(path.join(mockVault, "01-Global-Rules"), { recursive: true });
+    fs.writeFileSync(
+      path.join(mockVault, "01-Global-Rules", "GLOBAL-RULES.md"),
+      "# Rules\n",
+      "utf-8"
+    );
+    fs.mkdirSync(botDir, { recursive: true });
+    fs.mkdirSync(memRoot, { recursive: true });
+
+    const botMdPath = path.join(botDir, "bot.md");
+    const writeBotPersona = (personaText: string) => {
+      fs.writeFileSync(
+        botMdPath,
+        [
+          "---",
+          "slug: test-dedup",
+          "name: Test Dedup Bot",
+          "description: Deduplication test bot",
+          "model: aiva/qwen3.8-flash-next",
+          "local_only: false",
+          "memory_policy: persistent",
+          "skills:",
+          "  - gsheets",
+          "---",
+          "",
+          personaText,
+        ].join("\n"),
+        "utf-8"
+      );
+    };
+    writeBotPersona("Original persona v1");
+
+    const sessMarker = path.join(scratchDir, "has-session.flag");
+    const lastArgsFile = path.join(scratchDir, "last-run-args.txt");
+    const fakeCliPs1 = path.join(scratchDir, "fake-opencode.ps1");
+    const driverPs1 = path.join(scratchDir, "run-four-turns.ps1");
+    const projLeaf = path.basename(scratchDir);
+    fs.writeFileSync(
+      fakeCliPs1,
+      [
+        "if ($args.Count -gt 0 -and $args[0] -eq 'session') {",
+        `  if (Test-Path -LiteralPath '${sessMarker.replace(/'/g, "''")}') {`,
+        `    Write-Output 'ses_resume99   [BOT-test-dedup] ${projLeaf}   1m'`,
+        "  }",
+        "  exit 0",
+        "}",
+        `[System.IO.File]::WriteAllText('${lastArgsFile.replace(/'/g, "''")}', ($args -join ' '), [System.Text.UTF8Encoding]::new($false))`,
+        `[System.IO.File]::WriteAllText('${sessMarker.replace(/'/g, "''")}', 'ok')`,
+        "exit 0",
+      ].join("\n"),
+      "utf-8"
+    );
+
+    const psScript = path.join(
+      process.cwd(),
+      "starter-vault",
+      "bin",
+      "invoke-aiva.ps1"
+    );
+    const q = (s: string) => s.replace(/'/g, "''");
+    const pFile = path.join(scratchDir, ".aiva-prompt.md");
+    fs.writeFileSync(
+      driverPs1,
+      [
+        `$s = '${q(psScript)}'`,
+        `$wd = '${q(scratchDir)}'`,
+        `$pf = '${q(pFile)}'`,
+        `$la = '${q(lastArgsFile)}'`,
+        `$bm = '${q(botMdPath)}'`,
+        "function Invoke-Turn([string]$msg, [string]$outName) {",
+        "  [System.IO.File]::WriteAllText($pf, $msg, [System.Text.UTF8Encoding]::new($false))",
+        "  & $s -WorkingDirectory $wd -Bot 'test-dedup' -SkipHudGuardrail -TaskPromptFile $pf -DeletePromptFile | Out-Null",
+        "  Copy-Item -LiteralPath $la -Destination (Join-Path $wd $outName) -Force",
+        "}",
+        "Invoke-Turn 'Turn 1 check inbox' 'turn1.txt'",
+        "Invoke-Turn 'Turn 2 reply to item 1' 'turn2.txt'",
+        "((Get-Content -LiteralPath $bm -Raw -Encoding UTF8) -replace 'Original persona v1', 'Updated persona v2 with new rules') | Set-Content -LiteralPath $bm -Encoding UTF8",
+        "Invoke-Turn 'Turn 3 after bot edit' 'turn3.txt'",
+        "Invoke-Turn 'Turn 4 clean follow-up' 'turn4.txt'",
+      ].join("\n"),
+      "utf-8"
+    );
+
+    try {
+      await execFileAsync(
+        "powershell.exe",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", driverPs1],
+        {
+          encoding: "utf-8",
+          env: {
+            ...process.env,
+            OPENCODE_CLI: fakeCliPs1,
+            AI_KNOWLEDGE_VAULT: mockVault,
+            AGENT_HUD_MEMORY_ROOT: memRoot,
+            AIVA_ACTIVE_ROLE: "",
+            AIVA_CALL_DEPTH: "0",
+          },
+        }
+      );
+
+      // Turn 1 (New Session): MUST include [BOT PROFILE: ...]
+      const turn1Args = fs.readFileSync(path.join(scratchDir, "turn1.txt"), "utf-8");
+      expect(turn1Args).toContain("--title");
+      expect(turn1Args).toContain("[BOT PROFILE: Test Dedup Bot");
+      expect(turn1Args).toContain("Original persona v1");
+      expect(turn1Args).toContain("Turn 1 check inbox");
+
+      // Turn 2 (Resuming ses_resume99, unchanged bot.md): MUST NOT re-send [BOT PROFILE: ...]
+      const turn2Args = fs.readFileSync(path.join(scratchDir, "turn2.txt"), "utf-8");
+      expect(turn2Args).toContain("--session ses_resume99");
+      expect(turn2Args).toContain("Turn 2 reply to item 1");
+      expect(turn2Args).not.toContain("[BOT PROFILE:");
+      expect(turn2Args).not.toContain("Original persona v1");
+
+      // Turn 3 (User edited bot.md in Team & Bots Studio): re-injects updated [BOT PROFILE] ONCE
+      const turn3Args = fs.readFileSync(path.join(scratchDir, "turn3.txt"), "utf-8");
+      expect(turn3Args).toContain("--session ses_resume99");
+      expect(turn3Args).toContain("[BOT PROFILE: Test Dedup Bot");
+      expect(turn3Args).toContain("Updated persona v2 with new rules");
+
+      // Turn 4 (Unchanged v2): goes right back to silent clean user prompt!
+      const turn4Args = fs.readFileSync(path.join(scratchDir, "turn4.txt"), "utf-8");
+      expect(turn4Args).toContain("--session ses_resume99");
+      expect(turn4Args).toContain("Turn 4 clean follow-up");
+      expect(turn4Args).not.toContain("[BOT PROFILE:");
+    } finally {
+      fs.rmSync(scratchDir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

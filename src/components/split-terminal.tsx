@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ChevronDown,
+  ChevronUp,
   CornerUpRight,
   FolderOpen,
   Lock,
@@ -10,7 +12,11 @@ import {
   Terminal,
 } from "lucide-react";
 import type { AgentName, AgentTelemetry } from "@/lib/types";
-import { buildCrossTeamHandoffBrief } from "@/lib/handoff-brief";
+import {
+  buildCrossTeamHandoffBrief,
+  extractCleanReplySummary,
+  rewriteHandoffTarget,
+} from "@/lib/handoff-brief";
 import { fetchBotsCached } from "@/lib/bots-client-cache";
 import {
   DEFAULT_LOCAL_MODEL,
@@ -108,8 +114,74 @@ function roleTextClass(agent: AgentTelemetry["source_agent"]): string {
   }
 }
 
-function feedBubbleClass(agent: AgentTelemetry["source_agent"], isAlert: boolean): string {
+function botTeamTextClass(team?: string): string {
+  switch (team) {
+    case "marketing":
+      return "text-pink-200";
+    case "office":
+      return "text-emerald-200";
+    case "command":
+      return "text-sky-200";
+    case "engineering":
+      return "text-amber-200";
+    default:
+      return "text-indigo-200";
+  }
+}
+
+function botTeamPillClass(team?: string | null): string {
+  switch (team) {
+    case "marketing":
+      return "border border-pink-500/45 bg-pink-950/65 text-pink-200";
+    case "office":
+      return "border border-emerald-500/45 bg-emerald-950/65 text-emerald-200";
+    case "command":
+      return "border border-sky-500/45 bg-sky-950/65 text-sky-200";
+    case "engineering":
+      return "border border-amber-500/45 bg-amber-950/65 text-amber-200";
+    default:
+      return "border border-indigo-500/45 bg-indigo-950/65 text-indigo-200";
+  }
+}
+
+function rolePillClass(agent?: AgentTelemetry["source_agent"] | null): string {
+  switch (agent) {
+    case "aiva_chief":
+    case "antigravity":
+      return "border border-cyan-500/45 bg-cyan-950/65 text-cyan-200";
+    case "aiva_qa":
+      return "border border-emerald-500/45 bg-emerald-950/65 text-emerald-200";
+    case "aiva_critic":
+      return "border border-violet-500/45 bg-violet-950/65 text-violet-200";
+    case "aiva":
+      return "border border-amber-500/45 bg-amber-950/65 text-amber-200";
+    case "guardrail":
+      return "border border-rose-500/50 bg-rose-950/70 text-rose-200";
+    default:
+      return "border border-slate-600 bg-slate-800/90 text-slate-200";
+  }
+}
+
+function feedBubbleClass(
+  agent: AgentTelemetry["source_agent"],
+  isAlert: boolean,
+  botTeam?: string | null
+): string {
   if (isAlert) return "border-rose-500/50 bg-rose-950/30";
+  if (botTeam && agent !== "user") {
+    switch (botTeam) {
+      case "marketing":
+        return "border-pink-400/50 bg-pink-950/25";
+      case "office":
+        return "border-emerald-400/50 bg-emerald-950/25";
+      case "command":
+        return "border-sky-400/50 bg-sky-950/25";
+      case "engineering":
+        return "border-amber-400/50 bg-amber-950/25";
+      default:
+        return "border-indigo-400/50 bg-indigo-950/25";
+    }
+  }
   switch (agent) {
     case "aiva_chief":
       return "border-cyan-300/50 bg-cyan-950/30";
@@ -184,12 +256,14 @@ export function SplitTerminal({
   const [workspaces, setWorkspaces] = useState<WorkspaceEntry[]>([]);
   const [botLocalOnly, setBotLocalOnly] = useState<Record<string, boolean>>({});
   const [botModels, setBotModels] = useState<Record<string, string>>({});
+  const [botTeams, setBotTeams] = useState<Record<string, string>>({});
   const [roleModels, setRoleModels] = useState<Record<string, string>>({});
   const [trustedLocalProviders, setTrustedLocalProviders] = useState<string[]>([]);
   const [untrustedLocalOverrides, setUntrustedLocalOverrides] = useState<string[]>([]);
   const [directApiProviders, setDirectApiProviders] = useState<string[]>([]);
   const [opencodeInstalled, setOpencodeInstalled] = useState<boolean>(true);
   const [ephemeralShown, setEphemeralShown] = useState<Record<string, string>>({});
+  const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
   const [customPathMode, setCustomPathMode] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -303,6 +377,9 @@ export function SplitTerminal({
         // Prefer "marketing-strategist" when registered in the roster; otherwise
         // fall back to the first registered bot whose resolved team is "marketing".
         const marketingSlugs: string[] = [];
+        const teamMap: Record<string, string> = {};
+        const modelMap: Record<string, string> = {};
+        const localMap: Record<string, boolean> = {};
         for (const b of list) {
           if (typeof b === "string") continue;
           const obj = b as {
@@ -311,6 +388,9 @@ export function SplitTerminal({
             color?: string;
             hat?: string;
             skills?: unknown;
+            model?: string;
+            localOnly?: boolean;
+            local_only?: boolean;
           };
           const slug = typeof obj?.slug === "string" && obj.slug ? obj.slug : null;
           if (!slug) continue;
@@ -321,9 +401,20 @@ export function SplitTerminal({
             hat: typeof obj.hat === "string" ? obj.hat : undefined,
             skills: Array.isArray(obj.skills) ? (obj.skills as string[]) : undefined,
           });
+          teamMap[slug] = meta.team;
+          if (typeof obj.model === "string" && obj.model) modelMap[slug] = obj.model;
+          const lo = obj.localOnly ?? obj.local_only;
+          if (typeof lo === "boolean") localMap[slug] = lo;
           if (meta.team === "marketing") {
             marketingSlugs.push(slug);
           }
+        }
+        setBotTeams(teamMap);
+        if (Object.keys(modelMap).length > 0) {
+          setBotModels((prev) => ({ ...prev, ...modelMap }));
+        }
+        if (Object.keys(localMap).length > 0) {
+          setBotLocalOnly((prev) => ({ ...prev, ...localMap }));
         }
         const preferred = marketingSlugs.includes("marketing-strategist")
           ? "marketing-strategist"
@@ -428,9 +519,11 @@ export function SplitTerminal({
       const isPrivateHandoff = detail.isPrivate === true;
       // Privacy defense-in-depth: private handoffs and metadata-only workspaces
       // never auto-populate a workspace path (regardless of target model locality).
+      let effectiveWorkDir = workingDir;
       if (matchedWs && !isPrivateHandoff && !matchedWs.metadataOnly) {
         setCustomPathMode(false);
         updateWorkingDir(matchedWs.path);
+        effectiveWorkDir = matchedWs.path;
       }
 
       // Prompt: rebuild the brief for the effective target; private sources and
@@ -462,10 +555,17 @@ export function SplitTerminal({
       );
       setDispatchTarget(effectiveTarget);
       setDispatchInput(prompt);
-      setDispatchStatus("✓ เตรียมใบส่งมอบงานข้ามทีมแล้ว — ตรวจสอบก่อนกด Send");
+      const folderLabel = effectiveWorkDir.trim()
+        ? effectiveWorkDir.trim().split(/[\\/]+/).filter(Boolean).pop() ?? effectiveWorkDir.trim()
+        : "";
+      setDispatchStatus(
+        folderLabel
+          ? `✓ เตรียมใบส่งมอบงานข้ามทีมแล้ว (โฟลเดอร์เป้าหมาย: 📁 ${folderLabel} — เปลี่ยนช่อง 📁 ด้านบนได้หากต้องการค้นโปรเจกต์อื่น)`
+          : "✓ เตรียมใบส่งมอบงานข้ามทีมแล้ว (โฟลเดอร์: 📌 ค่าเริ่มต้นของบอท — เลือกช่อง 📁 ด้านบนหากต้องการระบุโปรเจกต์)"
+      );
       inputRef.current?.focus();
     },
-    [preferredMarketingBot, dispatchTarget, workspaces]
+    [preferredMarketingBot, dispatchTarget, workspaces, workingDir]
   );
 
   // Cross-team handoff prefill from anywhere in the HUD (e.g. ChangesUndoPanel)
@@ -537,13 +637,12 @@ export function SplitTerminal({
     }
   };
 
-  // Phase F: clicking a @bot chip rewrites the leading @slug of a handoff brief
+  // Phase F + Round 10: clicking a @bot chip rewrites BOTH the leading @slug
+  // AND Clause 4 ("4) โจทย์สำหรับทีมคุณ: ...") so reverse handoffs (e.g. Marketing -> @qa)
+  // automatically receive the target department's exact Read-Only / Copy / Draft instructions.
   const onChipClick = (slug: string) => {
     setDispatchTarget(slug);
-    setDispatchInput((prev) => {
-      const m = prev.match(/^@([\w-]+)([\s\S]*)$/);
-      return m ? `@${slug}${m[2]}` : prev;
-    });
+    setDispatchInput((prev) => rewriteHandoffTarget(prev, slug));
   };
 
   // Phase I: resolve active model, locality, and Direct API mode for BOTH Core Roles
@@ -584,32 +683,95 @@ export function SplitTerminal({
     updateWorkingDir(value);
   };
 
+  // Round 11: map task_id -> full non-private reply output (combining log_stream
+  // fallback for terminal tasks with authoritative completion stdout for UI/Direct API tasks).
+  const { fullReplyByTaskId, privateTaskIds } = useMemo(() => {
+    const privIds = new Set<string>();
+    const streamChunks = new Map<string, string[]>();
+    const directOut = new Map<string, string>();
+    for (const item of telemetry) {
+      if (item.raw_payload?.is_private === true && item.task_id) {
+        privIds.add(item.task_id);
+      }
+    }
+    for (const item of telemetry) {
+      if (!item.task_id || privIds.has(item.task_id) || item.raw_payload?.is_private === true) {
+        continue;
+      }
+      if (item.source_agent === "user") continue;
+      const raw = item.raw_payload as Record<string, unknown>;
+      const out = typeof raw.stdout === "string" ? cleanCollectorNoise(raw.stdout).trim() : "";
+      if (!out) continue;
+      if (item.event_type === "log_stream") {
+        const arr = streamChunks.get(item.task_id) ?? [];
+        arr.push(out);
+        streamChunks.set(item.task_id, arr);
+      } else {
+        directOut.set(item.task_id, out);
+      }
+    }
+    const merged = new Map<string, string>();
+    for (const [tid, chunks] of streamChunks.entries()) {
+      merged.set(tid, chunks.join("\n").slice(-3500).trim());
+    }
+    for (const [tid, out] of directOut.entries()) {
+      merged.set(tid, out);
+    }
+    return { fullReplyByTaskId: merged, privateTaskIds: privIds };
+  }, [telemetry]);
+
+  const resolveFullReplyForItem = useCallback(
+    (item: AgentTelemetry): string => {
+      if (item.raw_payload.is_private === true || item.source_agent === "user") return "";
+      if (item.task_id && privateTaskIds.has(item.task_id)) return "";
+      const raw = item.raw_payload as Record<string, unknown>;
+      const direct =
+        typeof raw.stdout === "string" ? cleanCollectorNoise(raw.stdout).trim() : "";
+      if (direct) return direct;
+      if (item.task_id) return fullReplyByTaskId.get(item.task_id) ?? "";
+      return "";
+    },
+    [fullReplyByTaskId, privateTaskIds]
+  );
+
   // 1-Click Cross-Team Handoff: turn a telemetry row into a Product Handoff Brief.
   // Targets the currently selected dispatchTarget — falling back to the preferred
   // marketing bot only when the selection points back at the source executor.
   const prefillHandoffFromTelemetry = useCallback(
     (item: AgentTelemetry) => {
-      const isPrivateTel = item.raw_payload.is_private === true;
+      const isPrivateTel =
+        item.raw_payload.is_private === true ||
+        Boolean(item.task_id && privateTaskIds.has(item.task_id));
       const raw = item.raw_payload as Record<string, unknown>;
+      const botId =
+        typeof raw.bot_id === "string" && raw.bot_id.trim()
+          ? raw.bot_id.trim()
+          : null;
       const executorSlug = EXECUTOR_BOT_SLUG[item.source_agent] ?? null;
       let target = dispatchTarget;
-      if (executorSlug && dispatchTarget === executorSlug) {
+      if (!botId && executorSlug && dispatchTarget === executorSlug) {
         target = preferredMarketingBot;
+      } else if (botId && dispatchTarget === botId) {
+        target =
+          botId === preferredMarketingBot && botChips.includes("content-copywriter")
+            ? "content-copywriter"
+            : preferredMarketingBot;
       }
+      const sourceLabel = botId ? `@${botId}` : roleLabelOf(item.source_agent);
       const projectName = typeof raw.project_name === "string" ? raw.project_name : null;
+      const fullReply = !isPrivateTel ? resolveFullReplyForItem(item) : "";
+      const cleanedOut = fullReply ? extractCleanReplySummary(fullReply, 520) : "";
       const brief = buildCrossTeamHandoffBrief({
-        sourceLabel: roleLabelOf(item.source_agent),
+        sourceLabel,
         targetBotSlug: target,
         projectName,
         featureTitle: item.speech_summary || item.event_type,
-        technicalSummary:
-          !isPrivateTel && typeof raw.stdout === "string"
-            ? cleanCollectorNoise(raw.stdout).slice(0, 180)
-            : item.speech_summary,
+        technicalSummary: cleanedOut || item.speech_summary,
         isPrivate: isPrivateTel,
       });
       // Auto-select the project folder when the telemetry project matches a
       // registered workspace (never for private or metadata-only workspaces).
+      let effectiveWorkDir = workingDir;
       if (projectName && !isPrivateTel) {
         const matchedWs = workspaces.find(
           (w) => w.name.toLowerCase() === projectName.toLowerCase()
@@ -617,15 +779,54 @@ export function SplitTerminal({
         if (matchedWs && !matchedWs.metadataOnly) {
           setCustomPathMode(false);
           updateWorkingDir(matchedWs.path);
+          effectiveWorkDir = matchedWs.path;
         }
       }
       setBotChips((prev) => (prev.includes(target) ? prev : [...prev, target]));
       setDispatchTarget(target);
       setDispatchInput(brief);
-      setDispatchStatus("✓ เตรียมใบส่งมอบงานข้ามทีมแล้ว — ตรวจสอบก่อนกด Send");
+      const folderLabel = effectiveWorkDir.trim()
+        ? effectiveWorkDir.trim().split(/[\\/]+/).filter(Boolean).pop() ?? effectiveWorkDir.trim()
+        : "";
+      setDispatchStatus(
+        folderLabel
+          ? `✓ เตรียมใบส่งมอบงานข้ามทีมแล้ว (โฟลเดอร์เป้าหมาย: 📁 ${folderLabel} — เปลี่ยนช่อง 📁 ด้านบนได้หากต้องการค้นโปรเจกต์อื่น)`
+          : "✓ เตรียมใบส่งมอบงานข้ามทีมแล้ว (โฟลเดอร์: 📌 ค่าเริ่มต้นของบอท — เลือกช่อง 📁 ด้านบนหากต้องการระบุโปรเจกต์)"
+      );
       inputRef.current?.focus();
     },
-    [dispatchTarget, preferredMarketingBot, workspaces]
+    [
+      dispatchTarget,
+      preferredMarketingBot,
+      workspaces,
+      botChips,
+      privateTaskIds,
+      resolveFullReplyForItem,
+      workingDir,
+    ]
+  );
+
+  const resolveModelForRow = useCallback(
+    (item: AgentTelemetry, botId: string | null): string | null => {
+      const raw = item.raw_payload as Record<string, unknown>;
+      if (typeof raw.model === "string" && raw.model.trim()) {
+        return raw.model.trim();
+      }
+      if (botId) {
+        return roleModels[`bot:${botId}`] ?? botModels[botId] ?? null;
+      }
+      const agentForModel =
+        item.source_agent === "user" ? item.target_agent : item.source_agent;
+      if (
+        agentForModel === "aiva" ||
+        agentForModel === "aiva_qa" ||
+        agentForModel === "aiva_critic"
+      ) {
+        return roleModels[agentForModel] ?? DEFAULT_LOCAL_MODEL;
+      }
+      return null;
+    },
+    [roleModels, botModels]
   );
 
   const rows = useMemo(() => {
@@ -744,34 +945,81 @@ export function SplitTerminal({
               typeof raw.bot_id === "string" && raw.bot_id.trim()
                 ? raw.bot_id.trim()
                 : null;
-            const targetRaw =
-              raw.target ??
-              raw.to ??
-              botId ??
-              (item.target_agent && item.target_agent !== "user"
-                ? roleLabelOf(item.target_agent)
-                : null);
-            const targetLabel =
-              typeof targetRaw === "string" && targetRaw.trim() ? targetRaw : rowTag;
+            const botTeam = botId
+              ? (botTeams[botId] ?? resolveRosterTeamMeta({ slug: botId }).team)
+              : null;
+            const rowModel = resolveModelForRow(item, botId);
+
+            // Sender & Receiver attribution: when a custom department bot (botId) replies,
+            // it IS the sender (@botId => OPERATOR) — never mislabel it as AIVA BUILDER.
+            const explicitTarget =
+              typeof raw.target === "string" && raw.target.trim()
+                ? raw.target.trim()
+                : typeof raw.to === "string" && raw.to.trim()
+                  ? raw.to.trim()
+                  : null;
+            const senderLabel =
+              item.source_agent === "user"
+                ? "OPERATOR"
+                : botId
+                  ? `@${botId}`
+                  : roleLabelOf(item.source_agent);
+            const senderPillCls =
+              item.source_agent === "user"
+                ? rolePillClass("user")
+                : botId
+                  ? botTeamPillClass(botTeam)
+                  : rolePillClass(item.source_agent);
+            const receiverLabel =
+              item.source_agent === "user"
+                ? botId
+                  ? `@${botId}`
+                  : explicitTarget ??
+                    (item.target_agent ? roleLabelOf(item.target_agent) : rowTag)
+                : explicitTarget ??
+                  (item.target_agent === "user"
+                    ? "OPERATOR"
+                    : item.target_agent
+                      ? roleLabelOf(item.target_agent)
+                      : rowTag);
+            const receiverPillCls =
+              item.source_agent === "user"
+                ? botId
+                  ? botTeamPillClass(botTeam)
+                  : rolePillClass(item.target_agent)
+                : rolePillClass(item.target_agent);
+            const rawSummary = item.speech_summary || "";
+            const displaySummary =
+              item.source_agent === "user" && botId && rawSummary
+                ? rawSummary.replace(
+                    /^handoff\s*->\s*aiva(?:_qa|_critic)?:/i,
+                    `handoff -> @${botId}:`
+                  )
+                : rawSummary;
 
             return (
               <div
                 key={item.id}
-                className={`rounded-lg border px-2.5 py-1.5 ${feedBubbleClass(item.source_agent, hasErr)}`}
+                className={`rounded-lg border px-2.5 py-1.5 ${feedBubbleClass(item.source_agent, hasErr, botTeam)}`}
               >
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                   <span
-                    className={`rounded bg-slate-800/90 px-1.5 py-0.5 font-bold uppercase ${roleTextClass(item.source_agent)}`}
+                    className={`rounded px-1.5 py-0.5 font-bold uppercase ${senderPillCls}`}
                   >
-                    {roleLabelOf(item.source_agent)}
+                    {senderLabel}
                   </span>
                   <span className="text-slate-500">=&gt;</span>
-                  <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-bold uppercase text-slate-200">
-                    {targetLabel}
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-bold uppercase ${receiverPillCls}`}
+                  >
+                    {receiverLabel}
                   </span>
-                  {botId && (
-                    <span className="rounded-full border border-cyan-500/40 bg-cyan-950/60 px-1.5 py-0.2 text-[9px] font-semibold text-cyan-300">
-                      @{botId}
+                  {rowModel && (
+                    <span
+                      className="rounded border border-violet-500/35 bg-violet-950/55 px-1.5 py-0.2 font-mono text-[9px] font-semibold text-violet-200"
+                      title={`โมเดลที่ประมวลผลคำสั่งนี้: ${rowModel}`}
+                    >
+                      {rowModel}
                     </span>
                   )}
                   {isPrivateTel && (
@@ -795,9 +1043,56 @@ export function SplitTerminal({
                   <span className="ml-auto text-slate-500">{ts}</span>
                 </div>
                 <div className="mt-1 rounded-md bg-slate-950/70 px-2 py-1 text-slate-100">
-                  {item.speech_summary || (
-                    <span className="text-slate-500">({item.event_type})</span>
-                  )}
+                  <div>
+                    {displaySummary || (
+                      <span className="text-slate-500">({item.event_type})</span>
+                    )}
+                  </div>
+                  {(() => {
+                    const fullReplyText = !isPrivateTel ? resolveFullReplyForItem(item) : "";
+                    const summaryText = (item.speech_summary || "").trim();
+                    const hasExpandableReply =
+                      !isPrivateTel &&
+                      fullReplyText.length > 0 &&
+                      fullReplyText !== summaryText &&
+                      (fullReplyText.includes("\n") ||
+                        fullReplyText.length > summaryText.length + 12);
+                    if (!hasExpandableReply) return null;
+                    const rowKey = String(item.id);
+                    const isOpen = Boolean(expandedReplies[rowKey]);
+                    const lineCount = fullReplyText.split(/\r?\n/).filter((l) => l.trim()).length;
+                    return (
+                      <div className="mt-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedReplies((prev) => ({
+                              ...prev,
+                              [rowKey]: !prev[rowKey],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-950/50 px-2 py-0.5 text-[9px] font-bold text-cyan-200 transition-colors hover:bg-cyan-900/60"
+                        >
+                          {isOpen ? (
+                            <>
+                              <ChevronUp className="h-2.5 w-2.5" />
+                              ย่อคำตอบ
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown className="h-2.5 w-2.5" />
+                              กางอ่านคำตอบเต็ม{lineCount > 1 ? ` (${lineCount} บรรทัด)` : ""}
+                            </>
+                          )}
+                        </button>
+                        {isOpen && (
+                          <pre className="mt-1.5 max-h-72 overflow-y-auto whitespace-pre-wrap rounded border border-cyan-500/25 bg-slate-950/95 p-2.5 font-sans text-[11px] leading-relaxed text-slate-100">
+                            {fullReplyText}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {isPrivateTel &&
                     raw.ephemeral_available === true &&
                     item.task_id && (
@@ -860,6 +1155,15 @@ export function SplitTerminal({
             const isPrivateTel = item.raw_payload.is_private === true;
             const ts = formatLocalTime(item.created_at);
             const rowTag = processTagForTelemetry(item);
+            const raw = item.raw_payload as Record<string, unknown>;
+            const botId =
+              typeof raw.bot_id === "string" && raw.bot_id.trim()
+                ? raw.bot_id.trim()
+                : null;
+            const botTeam = botId
+              ? (botTeams[botId] ?? resolveRosterTeamMeta({ slug: botId }).team)
+              : null;
+            const rowModel = resolveModelForRow(item, botId);
             const cleanedOut =
               !isPrivateTel && item.raw_payload.stdout
                 ? consoleRaw
@@ -869,17 +1173,23 @@ export function SplitTerminal({
 
             const accentBorder = hasErr
               ? "border-l-rose-500 bg-rose-950/20"
-              : item.source_agent === "aiva_chief"
-                ? "border-l-cyan-300 bg-slate-900/60"
-                : item.source_agent === "antigravity"
-                  ? "border-l-cyan-400 bg-slate-900/60"
-                  : item.source_agent === "aiva_qa"
+              : botId && item.source_agent !== "user"
+                ? botTeam === "marketing"
+                  ? "border-l-pink-400 bg-slate-900/60"
+                  : botTeam === "office"
                     ? "border-l-emerald-400 bg-slate-900/60"
-                    : item.source_agent === "aiva_critic"
-                      ? "border-l-violet-400 bg-slate-900/60"
-                      : item.source_agent === "aiva"
-                        ? "border-l-amber-400 bg-slate-900/60"
-                        : "border-l-emerald-400 bg-slate-900/60";
+                    : "border-l-cyan-400 bg-slate-900/60"
+                : item.source_agent === "aiva_chief"
+                  ? "border-l-cyan-300 bg-slate-900/60"
+                  : item.source_agent === "antigravity"
+                    ? "border-l-cyan-400 bg-slate-900/60"
+                    : item.source_agent === "aiva_qa"
+                      ? "border-l-emerald-400 bg-slate-900/60"
+                      : item.source_agent === "aiva_critic"
+                        ? "border-l-violet-400 bg-slate-900/60"
+                        : item.source_agent === "aiva"
+                          ? "border-l-amber-400 bg-slate-900/60"
+                          : "border-l-emerald-400 bg-slate-900/60";
 
             return (
               <div
@@ -888,9 +1198,22 @@ export function SplitTerminal({
               >
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
                   <span className="text-slate-500">{ts}</span>
-                  <span className={`font-bold uppercase ${roleTextClass(item.source_agent)}`}>
-                    {roleLabelOf(item.source_agent)}
+                  <span
+                    className={`font-bold uppercase ${
+                      botId && item.source_agent !== "user"
+                        ? botTeamTextClass(botTeam ?? undefined)
+                        : roleTextClass(item.source_agent)
+                    }`}
+                  >
+                    {botId && item.source_agent !== "user"
+                      ? `@${botId}`
+                      : roleLabelOf(item.source_agent)}
                   </span>
+                  {rowModel && (
+                    <span className="rounded border border-violet-500/35 bg-violet-950/55 px-1.5 py-0.2 font-mono text-[9px] font-semibold text-violet-200">
+                      {rowModel}
+                    </span>
+                  )}
                   <span className="rounded bg-slate-800/90 px-1 py-0.2 text-[9px] uppercase text-slate-300">
                     {item.event_type}
                   </span>

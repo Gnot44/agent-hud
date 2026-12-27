@@ -219,7 +219,7 @@ export function ApprovalAlertBanner({
           <button
             type="button"
             onClick={() => setDismissedAivaStatus(aivaDownKey)}
-            className="rounded-lg border border-white/20 px-2 py-1.5 text-[11px] text-white/75 hover:bg-white/10 hover:text-white"
+            className="rounded-lg border border-slate-600 bg-slate-800/70 px-2 py-1.5 text-[11px] text-slate-200 hover:bg-slate-700"
           >
             ซ่อน
           </button>
@@ -262,12 +262,12 @@ export function ApprovalAlertBanner({
                 : "⚠ AIVA Guardrail — รอการอนุมัติคำสั่ง"}
             </span>
             {pending.length > 1 && (
-              <span className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[10px]">
+              <span className="rounded border border-slate-600 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
                 +{pending.length - 1} more
               </span>
             )}
           </div>
-          <p className="mt-0.5 truncate text-xs text-white/90">
+          <p className="mt-0.5 truncate text-xs text-slate-100">
             <span className="font-semibold">{task.title}</span>
             {task.command_payload && (
               <span className="ml-2 font-mono text-[11px] text-amber-200/80">
@@ -307,7 +307,7 @@ export function ApprovalAlertBanner({
           onClick={() =>
             setDismissedIds((prev) => new Set(prev).add(task.id))
           }
-          className="rounded-lg border border-white/20 px-2 py-1.5 text-[11px] text-white/70 hover:bg-white/10 hover:text-white"
+          className="rounded-lg border border-slate-600 bg-slate-800/70 px-2 py-1.5 text-[11px] text-slate-200 hover:bg-slate-700"
           title="ซ่อนแถบเตือนรายการนี้ชั่วคราว"
         >
           Dismiss

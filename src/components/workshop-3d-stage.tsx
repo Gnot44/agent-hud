@@ -374,10 +374,10 @@ export function Workshop3DStage({
 
   return (
     <section
-      className={`relative ${compact ? "h-[260px]" : "h-[430px]"} w-full overflow-hidden rounded-xl border shadow-lg ${
+      className={`relative ${compact ? "h-[240px]" : "h-[330px] xl:h-[360px]"} w-full overflow-hidden rounded-xl border ${
         themeMode === "pastel"
-          ? "border-[#D6CBB8] bg-[#EDE6DA] shadow-[0_8px_28px_rgba(148,128,100,0.14)]"
-          : "border-slate-700/80 bg-[#0B101B] shadow-[0_0_40px_rgba(8,145,178,0.08)]"
+          ? "border-[#D6CBB8] bg-[#EDE6DA] shadow-[0_4px_20px_rgba(148,128,100,0.1)]"
+          : "border-slate-700/75 bg-[#0B101B] shadow-sm"
       }`}
     >
       {/* Interactive Three.js WebGL Canvas */}

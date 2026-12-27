@@ -139,3 +139,32 @@ CREATE TABLE IF NOT EXISTS agent_routines (
 );
 
 CREATE INDEX IF NOT EXISTS idx_routines_due ON agent_routines(enabled, next_run_at);
+
+-- Round 11: Autonomous Lead-Consult Missions & Deliverable Reports (additive, FK-free)
+CREATE TABLE IF NOT EXISTS agent_missions (
+  id TEXT PRIMARY KEY,
+  root_task_id TEXT NULL,
+  source_channel TEXT NOT NULL DEFAULT 'orbit_ui' CHECK (source_channel IN ('orbit_ui', 'antigravity', 'opencode')),
+  title TEXT NOT NULL,
+  user_prompt TEXT NOT NULL DEFAULT '',
+  lead_target TEXT NOT NULL,
+  lead_bot_id TEXT NULL,
+  lead_executor TEXT NOT NULL,
+  lead_model TEXT NOT NULL DEFAULT '',
+  project_name TEXT NULL,
+  working_dir TEXT NOT NULL DEFAULT '',
+  auto_consult INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL CHECK (status IN ('running', 'awaiting_approval', 'completed', 'failed', 'killed')),
+  current_step INTEGER NOT NULL DEFAULT 1,
+  total_steps INTEGER NOT NULL DEFAULT 1,
+  step_label TEXT NOT NULL DEFAULT '',
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  report_md TEXT NOT NULL DEFAULT '',
+  next_handoffs_json TEXT NOT NULL DEFAULT '[]',
+  is_private INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  finished_at TEXT NULL,
+  duration_ms INTEGER NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_missions_started ON agent_missions(started_at DESC);

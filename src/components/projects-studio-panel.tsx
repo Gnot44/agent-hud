@@ -2,15 +2,15 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  AlertTriangle,
-  FolderLock,
+  EyeOff,
   FolderOpen,
+  HelpCircle,
   Loader2,
   Lock,
   Plus,
   RefreshCw,
-  RotateCcw,
-  ShieldCheck,
+  Trash2,
+  X,
 } from "lucide-react";
 import type { ProjectModelPolicy } from "@/lib/projects-registry";
 
@@ -24,16 +24,7 @@ interface ManagedProjectRow {
 }
 
 const INPUT_CLS =
-  "w-full rounded-md border border-slate-700 bg-slate-950/80 px-2 py-1 text-[11px] text-slate-200 placeholder:text-slate-600 focus:border-cyan-500/60 focus:outline-none";
-const BTN_CLS =
-  "inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-semibold text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200 disabled:cursor-not-allowed disabled:opacity-40";
-
-const SOURCE_LABELS: Record<ManagedProjectRow["source"], string> = {
-  current: "โปรเจกต์ปัจจุบัน",
-  sibling: "Workspace ในเครื่อง",
-  bot: "ผูกจากบอท",
-  custom: "เพิ่มเอง",
-};
+  "w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none";
 
 export function ProjectsStudioPanel() {
   const [projects, setProjects] = useState<ManagedProjectRow[]>([]);
@@ -43,6 +34,7 @@ export function ProjectsStudioPanel() {
     null
   );
 
+  const [showGuide, setShowGuide] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [newPath, setNewPath] = useState("");
   const [newPolicy, setNewPolicy] = useState<ProjectModelPolicy>("strict_local");
@@ -97,29 +89,29 @@ export function ProjectsStudioPanel() {
       if (res.ok && data.ok) {
         const policyLabel =
           policy === "strict_local"
-            ? "🔒 Local-Only 100%"
+            ? "Local 100%"
             : policy === "hybrid_cloud_plan"
-              ? "📐 Hybrid (Cloud ปรึกษาแผน • รันจริง Local)"
-              : "☁️ ทั่วไป (Standard)";
+              ? "Hybrid (ปรึกษาแผนได้)"
+              : "ทั่วไป";
         setStatusMsg({
           ok: true,
-          msg: `✓ บันทึกนโยบายโปรเจกต์ "${targetPath}" → ${policyLabel}${metadataOnly ? " + 🕵️ ซ่อนเนื้อหา Log" : ""}`,
+          msg: `บันทึก "${targetPath}" เป็นโหมด ${policyLabel}${metadataOnly ? " · ซ่อน Log" : ""} แล้ว`,
         });
         await loadProjects();
         window.dispatchEvent(new Event("agent-hud:projects-updated"));
       } else {
         const errHint =
           data.error === "seed_project_floor_violation"
-            ? "โปรเจกต์ความลับหลัก (Seed Protected) ถูกล็อกขั้นต่ำไว้ที่โหมด Hybrid หรือ Local 100% พร้อมซ่อน Log เสมอ"
+            ? "โปรเจกต์ความลับหลักถูกล็อกขั้นต่ำไว้ที่โหมด Hybrid หรือ Local 100% พร้อมซ่อน Log เสมอ"
             : data.error === "invalid_project_path"
-              ? `Path ไม่ปลอดภัยหรือไม่ถูกต้อง (${data.reason ?? "unsafe"}) — กรุณาระบุ Full Path ของโฟลเดอร์โปรเจกต์จริง`
+              ? `Path ไม่ถูกต้องหรือไม่ปลอดภัย (${data.reason ?? "unsafe"}) — กรุณาระบุ Full Path ของโฟลเดอร์โปรเจกต์จริง`
               : data.message ?? data.error ?? "บันทึกไม่สำเร็จ";
         setStatusMsg({ ok: false, msg: `บันทึกไม่สำเร็จ: ${errHint}` });
       }
     } catch (e) {
       setStatusMsg({
         ok: false,
-        msg: e instanceof Error ? e.message : "Network error",
+        msg: e instanceof Error ? e.message : "เชื่อมต่อไม่ได้",
       });
     } finally {
       setBusyPath(null);
@@ -137,7 +129,7 @@ export function ProjectsStudioPanel() {
     setShowAdd(false);
   }
 
-  async function handleResetOrRemove(row: ManagedProjectRow) {
+  async function handleRemoveCustom(row: ManagedProjectRow) {
     setBusyPath(row.path);
     setStatusMsg(null);
     try {
@@ -148,10 +140,7 @@ export function ProjectsStudioPanel() {
       if (res.ok) {
         setStatusMsg({
           ok: true,
-          msg:
-            row.source === "custom"
-              ? `✓ นำโฟลเดอร์ "${row.name}" ออกจากรายการที่เพิ่มเองแล้ว`
-              : `✓ รีเซ็ตนโยบายของ "${row.name}" กลับเป็นค่าเริ่มต้นแล้ว`,
+          msg: `นำโฟลเดอร์ "${row.name}" ออกจากรายการแล้ว`,
         });
         await loadProjects();
         window.dispatchEvent(new Event("agent-hud:projects-updated"));
@@ -162,76 +151,112 @@ export function ProjectsStudioPanel() {
   }
 
   return (
-    <div className="space-y-3">
-      {/* Overview banner */}
-      <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-100">
-              <FolderLock className="h-3.5 w-3.5 text-cyan-400" />
-              📁 จัดการโปรเจกต์ &amp; ขอบเขต Local-Only
-            </span>
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-950/50 px-2 py-0.5 text-[9px] font-bold text-emerald-300">
-              <ShieldCheck className="h-3 w-3" />
-              บันทึกเฉพาะในเครื่อง (~/.gemini/orbit-projects.json • ไม่ขึ้น Git)
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              className={BTN_CLS}
-              onClick={() => void loadProjects()}
-              disabled={loading}
-            >
-              {loading ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <RefreshCw className="h-3 w-3" />
-              )}
-              รีเฟรช
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowAdd((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-md border border-cyan-500/50 bg-cyan-950/50 px-2.5 py-1 text-[10px] font-bold text-cyan-200 hover:bg-cyan-900/50"
-            >
-              <Plus className="h-3 w-3" />
-              เพิ่มโฟลเดอร์โปรเจกต์
-            </button>
-          </div>
+    <section
+      aria-label="จัดการโปรเจกต์และสิทธิ์การใช้ AI"
+      className="overflow-hidden rounded-xl border border-slate-800 bg-[#0F1624]"
+    >
+      {/* Clean single-row header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/60 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h3 className="text-sm font-bold text-slate-100">
+            จัดการโปรเจกต์
+          </h3>
+          <span className="rounded-full bg-slate-800/90 px-2 py-0.5 text-xs font-medium text-slate-300">
+            {projects.length} โฟลเดอร์
+          </span>
+          <span className="hidden text-xs text-slate-400 md:inline">
+            เลือกโหมด AI และสิทธิ์ซ่อน Log รายโฟลเดอร์ (เก็บเฉพาะในเครื่อง ไม่ขึ้น Git)
+          </span>
         </div>
-        <p className="mt-1 text-[10px] text-slate-400">
-          กำหนดกฎความปลอดภัยระดับโฟลเดอร์โปรเจกต์ (ทำงานร่วมกับการ์ดบอทโดยยึดฝั่งที่เข้มงวดกว่าเสมอ ทั้งบนหน้าเว็บ, Python Collector และคำสั่ง CLI):
-        </p>
-        <div className="mt-1.5 grid gap-1.5 text-[9px] text-slate-400 sm:grid-cols-3">
-          <div className="rounded border border-slate-800 bg-slate-950/60 px-2 py-1">
-            <span className="font-bold text-slate-200">☁️ ทั่วไป (Standard):</span>{" "}
-            ใช้ได้ทั้งโมเดล Local และ Cloud ทุกโหมด (เหมาะกับโปรเจกต์โค้ดทั่วไป/โอเพนซอร์ส)
-          </div>
-          <div className="rounded border border-amber-500/30 bg-amber-950/20 px-2 py-1">
-            <span className="font-bold text-amber-200">
-              📐 Hybrid (Cloud วางแผน • รันจริง Local):
-            </span>{" "}
-            งานรันจริง/เปิดไฟล์ในโฟลเดอร์บังคับโมเดล Local 100% แต่เปิดให้ปรึกษาแผนข้อความผ่าน{" "}
-            <span className="font-semibold text-amber-300">💬 Direct API</span> ได้
-          </div>
-          <div className="rounded border border-violet-500/30 bg-violet-950/20 px-2 py-1">
-            <span className="font-bold text-violet-200">🔒 Local-Only 100%:</span>{" "}
-            ห้ามโมเดล Cloud แตะโปรเจกต์นี้ทุกช่องทาง (เลือกเปิด/ปิดการดู Log &amp; 1-Click Undo แยกได้)
-          </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowGuide((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              showGuide
+                ? "border-cyan-500/60 bg-cyan-950/70 text-cyan-200"
+                : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600 hover:text-slate-100"
+            }`}
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+            อธิบายแต่ละโหมด
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadProjects()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-slate-600 hover:text-slate-100 disabled:opacity-40"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+            />
+            รีเฟรช
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAdd((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-cyan-700"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            เพิ่มโฟลเดอร์
+          </button>
         </div>
       </div>
 
-      {/* Add custom project folder form */}
-      {showAdd && (
-        <div className="rounded-lg border border-cyan-500/40 bg-slate-900/80 p-2.5 space-y-2">
-          <div className="text-[10px] font-bold text-cyan-200">
-            + เพิ่มโฟลเดอร์โปรเจกต์ในเครื่อง
+      {/* Collapsible 3-mode explanation (hidden by default so the screen stays calm) */}
+      {showGuide && (
+        <div className="grid gap-3 border-b border-slate-800 bg-slate-950/40 px-4 py-3 text-xs sm:grid-cols-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 font-semibold text-slate-100">
+              <span className="inline-block h-2.5 w-2.5 rounded-full bg-cyan-600" />
+              ทั่วไป (Standard)
+            </div>
+            <p className="leading-5 text-slate-400">
+              ใช้ได้ทั้งโมเดล Local และ Cloud ทุกโหมด เหมาะกับโปรเจกต์ทั่วไปที่ไม่ใช่ความลับ
+            </p>
           </div>
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 font-semibold text-slate-100">
+              <span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-600" />
+              Hybrid (ปรึกษาแผนได้)
+            </div>
+            <p className="leading-5 text-slate-400">
+              งานเปิดไฟล์/รันคำสั่งจริงบังคับ Local 100% แต่อนุญาตให้ปรึกษาแผนข้อความผ่าน Direct API ได้ (ห้ามวางข้อมูลลับลงแชต Cloud)
+            </p>
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 font-semibold text-slate-100">
+              <span className="inline-block h-2.5 w-2.5 rounded-full bg-violet-600" />
+              Local 100%
+            </div>
+            <p className="leading-5 text-slate-400">
+              ห้ามโมเดล Cloud แตะโปรเจกต์นี้ทุกช่องทาง และสามารถเลือกเปิด/ปิด “ซ่อน Log” แยกต่างหากได้
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible Add Custom Project form */}
+      {showAdd && (
+        <div className="border-b border-slate-800 bg-slate-900/70 px-4 py-3.5">
+          <div className="mb-2.5 flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-100">
+              เพิ่มโฟลเดอร์โปรเจกต์ในเครื่อง
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAdd(false)}
+              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              aria-label="ปิดฟอร์มเพิ่มโฟลเดอร์"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-0.5 block text-[9px] font-semibold text-slate-400">
-                Full Path ของโฟลเดอร์โปรเจกต์
+              <label className="mb-1 block text-xs font-medium text-slate-300">
+                ตำแหน่งโฟลเดอร์ (Full Path)
               </label>
               <input
                 className={INPUT_CLS}
@@ -241,8 +266,8 @@ export function ProjectsStudioPanel() {
               />
             </div>
             <div>
-              <label className="mb-0.5 block text-[9px] font-semibold text-slate-400">
-                โหมดการใช้โมเดลของโปรเจกต์นี้
+              <label className="mb-1 block text-xs font-medium text-slate-300">
+                โหมดการใช้ AI
               </label>
               <select
                 className={INPUT_CLS}
@@ -253,131 +278,144 @@ export function ProjectsStudioPanel() {
                   if (val === "hybrid_cloud_plan") setNewMetadataOnly(true);
                 }}
               >
-                <option value="strict_local">
-                  🔒 Local-Only 100% (ห้ามโมเดล Cloud ทุกกรณี)
-                </option>
+                <option value="strict_local">Local 100% (ห้าม Cloud ทุกกรณี)</option>
                 <option value="hybrid_cloud_plan">
-                  📐 Hybrid (Cloud ปรึกษาข้อความ Direct API ได้ • รันจริงต้อง Local)
+                  Hybrid (ปรึกษาแผนข้อความได้ · รันจริง Local)
                 </option>
-                <option value="standard">☁️ ทั่วไป (Standard — Local &amp; Cloud)</option>
+                <option value="standard">ทั่วไป (ใช้ได้ทั้ง Local &amp; Cloud)</option>
               </select>
             </div>
           </div>
-          <label className="inline-flex items-center gap-1.5 text-[10px] text-slate-300">
-            <input
-              type="checkbox"
-              checked={newMetadataOnly}
-              onChange={(e) => setNewMetadataOnly(e.target.checked)}
-            />
-            <span>
-              🕵️ ซ่อนเนื้อหา Log &amp; ปิด 1-Click Undo (Confidential Metadata-Only — เหมาะกับงานอีเมล/ข้อมูลส่วนบุคคล)
-            </span>
-          </label>
-          <div className="flex justify-end gap-1.5">
-            <button
-              type="button"
-              className={BTN_CLS}
-              onClick={() => setShowAdd(false)}
-            >
-              ยกเลิก
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleAddCustomProject()}
-              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/50 bg-emerald-950/60 px-2.5 py-1 text-[10px] font-bold text-emerald-200 hover:bg-emerald-900/60"
-            >
-              บันทึกโปรเจกต์
-            </button>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={newMetadataOnly}
+                onChange={(e) => setNewMetadataOnly(e.target.checked)}
+              />
+              <span>ซ่อนเนื้อหา Log &amp; ปิด 1-Click Undo (Metadata-Only)</span>
+            </label>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAdd(false)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-slate-100"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleAddCustomProject()}
+                className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                บันทึกโปรเจกต์
+              </button>
+            </div>
           </div>
         </div>
       )}
 
+      {/* Status toast */}
       {statusMsg && (
         <div
-          className={`rounded-md border px-2.5 py-1.5 text-[10px] font-semibold ${
+          className={`flex items-center justify-between border-b px-4 py-2 text-xs font-medium ${
             statusMsg.ok
-              ? "border-emerald-500/40 bg-emerald-950/40 text-emerald-300"
-              : "border-rose-500/40 bg-rose-950/40 text-rose-300"
+              ? "border-emerald-500/30 bg-emerald-950/40 text-emerald-300"
+              : "border-rose-500/30 bg-rose-950/40 text-rose-300"
           }`}
         >
-          {statusMsg.msg}
+          <span>{statusMsg.msg}</span>
+          <button
+            type="button"
+            onClick={() => setStatusMsg(null)}
+            className="rounded p-0.5 opacity-70 hover:opacity-100"
+            aria-label="ปิดการแจ้งเตือน"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
-      {/* Project list */}
-      <div className="space-y-2">
+      {/* Column headers (desktop) */}
+      <div className="hidden grid-cols-12 items-center gap-4 border-b border-slate-800/80 bg-slate-950/30 px-4 py-2 text-[11px] font-semibold text-slate-400 md:grid">
+        <div className="col-span-5">โปรเจกต์</div>
+        <div className="col-span-5">โหมดการใช้ AI</div>
+        <div className="col-span-2 text-right">ซ่อนเนื้อหา Log</div>
+      </div>
+
+      {/* Clean horizontal rows with subtle dividers */}
+      <div className="divide-y divide-slate-800/80">
         {projects.map((proj) => {
           const isBusy = busyPath === proj.path;
           return (
             <div
               key={proj.path}
-              className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5"
+              className="grid grid-cols-1 items-center gap-3 px-4 py-3.5 transition-colors hover:bg-slate-900/40 md:grid-cols-12 md:gap-4"
             >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <FolderOpen className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-                    <span className="text-[11px] font-bold text-slate-100">
-                      {proj.name}
+              {/* Col 1: Project name + path */}
+              <div className="min-w-0 md:col-span-5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <FolderOpen className="h-4 w-4 shrink-0 text-cyan-400" />
+                  <span className="truncate text-sm font-bold text-slate-100">
+                    {proj.name}
+                  </span>
+                  {proj.source === "current" && (
+                    <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                      กำลังเปิดอยู่
                     </span>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.2 text-[9px] text-slate-400">
-                      {SOURCE_LABELS[proj.source]}
+                  )}
+                  {proj.seed_protected && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full border border-violet-500/40 bg-violet-950/50 px-2 py-0.5 text-[10px] font-semibold text-violet-300"
+                      title="โปรเจกต์ความลับหลัก — ล็อกซ่อน Log อัตโนมัติ และไม่อนุญาตให้ลดเป็นโหมดทั่วไป"
+                    >
+                      <Lock className="h-2.5 w-2.5" />
+                      ล็อกความลับ
                     </span>
-                    {proj.seed_protected && (
-                      <span
-                        className="inline-flex items-center gap-0.5 rounded border border-violet-500/50 bg-violet-950/60 px-1.5 py-0.2 text-[9px] font-bold text-violet-200"
-                        title="โปรเจกต์ความลับหลักจาก privacy-config.json — ล็อกการซ่อน Log (Metadata-Only) และไม่อนุญาตให้ลดระดับเป็นโหมดทั่วไป"
-                      >
-                        <Lock className="h-2.5 w-2.5" />
-                        Seed Protected
-                      </span>
-                    )}
-                    {proj.policy === "strict_local" && (
-                      <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/40 bg-violet-950/50 px-1.5 py-0.2 font-mono text-[9px] font-bold text-violet-300">
-                        🔒 LOCAL-ONLY 100%
-                      </span>
-                    )}
-                    {proj.policy === "hybrid_cloud_plan" && (
-                      <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-950/50 px-1.5 py-0.2 font-mono text-[9px] font-bold text-amber-200">
-                        📐 HYBRID (CLOUD PLAN • LOCAL RUN)
-                      </span>
-                    )}
-                    {proj.metadata_only && (
-                      <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-950/40 px-1.5 py-0.2 font-mono text-[9px] font-bold text-amber-300">
-                        🕵️ METADATA-ONLY
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-0.5 truncate font-mono text-[9px] text-slate-500">
-                    {proj.path}
-                  </div>
+                  )}
+                  {isBusy && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                  )}
                 </div>
+                <div className="mt-0.5 truncate pl-6 font-mono text-[11px] text-slate-500">
+                  {proj.path}
+                </div>
+              </div>
 
-                {/* 3-Tier policy pills */}
-                <div className="flex flex-wrap items-center gap-1">
+              {/* Col 2: Single crisp segmented control — unmistakable solid active state */}
+              <div className="flex items-center gap-2 md:col-span-5">
+                <div
+                  role="group"
+                  aria-label={`โหมด AI ของ ${proj.name}`}
+                  className="inline-flex rounded-lg border border-slate-700/80 bg-slate-900/80 p-0.5"
+                >
                   <button
                     type="button"
                     disabled={isBusy || proj.seed_protected}
                     title={
                       proj.seed_protected
-                        ? "โปรเจกต์ความลับหลักไม่อนุญาตให้ลดระดับเป็นโหมดทั่วไป"
-                        : "อนุญาตทั้งโมเดล Local และ Cloud ทุกโหมด"
+                        ? "โปรเจกต์ความลับหลักไม่อนุญาตให้เปลี่ยนเป็นโหมดทั่วไป"
+                        : "ใช้ได้ทั้งโมเดล Local และ Cloud ทุกโหมด"
                     }
                     onClick={() =>
-                      void saveProjectPolicy(proj.path, "standard", proj.metadata_only)
+                      void saveProjectPolicy(
+                        proj.path,
+                        "standard",
+                        proj.metadata_only
+                      )
                     }
-                    className={`rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
                       proj.policy === "standard"
-                        ? "border-cyan-500/60 bg-cyan-950/70 text-cyan-200"
-                        : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+                        ? "bg-cyan-600 text-white shadow-xs"
+                        : "text-slate-400 hover:text-slate-100"
                     }`}
                   >
-                    ☁️ ทั่วไป
+                    ทั่วไป
                   </button>
                   <button
                     type="button"
                     disabled={isBusy}
-                    title="บล็อก Cloud Full-Agent ไม่ให้เปิดไฟล์/รันคำสั่งในโฟลเดอร์ แต่เปิดให้ปรึกษาแผนข้อความผ่าน 💬 Direct API ได้"
+                    title="งานรันจริง/เปิดไฟล์ใช้ Local 100% แต่ปรึกษาแผนข้อความผ่าน Direct API ได้"
                     onClick={() =>
                       void saveProjectPolicy(
                         proj.path,
@@ -385,18 +423,18 @@ export function ProjectsStudioPanel() {
                         proj.seed_protected ? true : proj.metadata_only
                       )
                     }
-                    className={`rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors disabled:opacity-40 ${
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40 ${
                       proj.policy === "hybrid_cloud_plan"
-                        ? "border-amber-500/60 bg-amber-950/70 text-amber-200"
-                        : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+                        ? "bg-amber-600 text-white shadow-xs"
+                        : "text-slate-400 hover:text-slate-100"
                     }`}
                   >
-                    📐 Hybrid (ปรึกษาแผนได้)
+                    Hybrid
                   </button>
                   <button
                     type="button"
                     disabled={isBusy}
-                    title="บังคับใช้เฉพาะโมเดล Local เท่านั้น ห้าม Cloud ทุกโหมด"
+                    title="บังคับใช้เฉพาะโมเดล Local เท่านั้น ห้าม Cloud ทุกช่องทาง"
                     onClick={() =>
                       void saveProjectPolicy(
                         proj.path,
@@ -404,82 +442,67 @@ export function ProjectsStudioPanel() {
                         proj.seed_protected ? true : proj.metadata_only
                       )
                     }
-                    className={`rounded-md border px-2 py-1 text-[10px] font-semibold transition-colors disabled:opacity-40 ${
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-40 ${
                       proj.policy === "strict_local"
-                        ? "border-violet-500/60 bg-violet-950/70 text-violet-200"
-                        : "border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+                        ? "bg-violet-600 text-white shadow-xs"
+                        : "text-slate-400 hover:text-slate-100"
                     }`}
                   >
-                    🔒 Local 100%
+                    Local 100%
                   </button>
-                  {proj.source === "custom" && (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      title="นำออกจากรายการที่เพิ่มเอง"
-                      onClick={() => void handleResetOrRemove(proj)}
-                      className={BTN_CLS}
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      ลบออก
-                    </button>
-                  )}
                 </div>
               </div>
 
-              {/* Metadata-Only toggle + Hybrid explanation */}
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-1.5">
-                <label
-                  className={`inline-flex items-center gap-1.5 text-[10px] ${
-                    proj.seed_protected
-                      ? "cursor-not-allowed text-slate-400"
-                      : "cursor-pointer text-slate-300"
-                  }`}
+              {/* Col 3: Clean pill switch for Metadata-Only + optional remove */}
+              <div className="flex items-center justify-start gap-2 md:col-span-2 md:justify-end">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={proj.metadata_only}
+                  disabled={isBusy || proj.seed_protected}
                   title={
                     proj.seed_protected
-                      ? "ล็อกเปิดไว้ถาวรสำหรับโปรเจกต์ความลับหลัก เพื่อป้องกันเนื้อหาอีเมลถูกบันทึกลงฐานข้อมูล"
-                      : "เมื่อเปิด ระบบจะซ่อนข้อความคำสั่ง/ผลลัพธ์ใน SQLite และปิด 1-Click Undo สำหรับโปรเจกต์นี้ (หากเป็นโปรเจกต์โค้ดภายในที่อยากดู Log และกด Undo ได้ ให้เว้นว่างไว้)"
+                      ? "ล็อกเปิดซ่อน Log อัตโนมัติสำหรับโปรเจกต์ความลับหลัก"
+                      : "ซ่อนเนื้อหาคำสั่ง/ผลลัพธ์ใน Log และปิด 1-Click Undo"
                   }
+                  onClick={() =>
+                    void saveProjectPolicy(
+                      proj.path,
+                      proj.policy,
+                      !proj.metadata_only
+                    )
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
+                    proj.metadata_only
+                      ? "border-amber-500/60 bg-amber-950/60 text-amber-300"
+                      : "border-slate-700/80 bg-slate-900/70 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+                  }`}
                 >
-                  <input
-                    type="checkbox"
-                    checked={proj.metadata_only}
-                    disabled={isBusy || proj.seed_protected}
-                    onChange={(e) =>
-                      void saveProjectPolicy(
-                        proj.path,
-                        proj.policy,
-                        e.target.checked
-                      )
-                    }
-                  />
-                  <span>
-                    🕵️ ซ่อนเนื้อหา Log &amp; ปิด 1-Click Undo (Confidential Metadata-Only)
-                    {proj.seed_protected ? " • ล็อกอัตโนมัติ" : ""}
-                  </span>
-                </label>
-                {!proj.metadata_only && proj.policy === "strict_local" && (
-                  <span className="text-[9px] text-emerald-400">
-                    ✓ โค้ดไม่ส่งออก Cloud แต่ยังอ่าน Log และกด 1-Click Undo บนเครื่องนี้ได้ปกติ
-                  </span>
+                  {proj.seed_protected ? (
+                    <Lock className="h-3 w-3" />
+                  ) : (
+                    <EyeOff className="h-3 w-3" />
+                  )}
+                  {proj.metadata_only ? "ซ่อนอยู่" : "เปิดดูได้"}
+                </button>
+
+                {proj.source === "custom" && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    title="นำออกจากรายการที่เพิ่มเอง"
+                    onClick={() => void handleRemoveCustom(proj)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-400 hover:border-rose-500/50 hover:text-rose-300 disabled:opacity-40"
+                    aria-label={`ลบ ${proj.name}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 )}
               </div>
-
-              {proj.policy === "hybrid_cloud_plan" && (
-                <div className="mt-1.5 flex items-start gap-1.5 rounded border border-amber-500/30 bg-amber-950/25 px-2 py-1 text-[9px] text-amber-200">
-                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
-                  <span>
-                    <strong>โหมด 📐 Hybrid:</strong> งานรันสคริปต์/เปิดไฟล์จริง (`🛠️ Full Agent`) บังคับใช้โมเดล{" "}
-                    <strong>🔒 Local</strong> เท่านั้น ส่วนโมเดล Cloud อนุญาตเฉพาะโหมด{" "}
-                    <strong>💬 Direct API (ปรึกษาแผน/วาง Architecture แบบข้อความ)</strong>{" "}
-                    ซึ่งเปิดไฟล์ในเครื่องไม่ได้ — <em>ห้ามคัดลอกเนื้อหาอีเมลหรือข้อมูลลูกค้าจริงลงในข้อความที่ส่งปรึกษา Cloud</em>
-                  </span>
-                </div>
-              )}
             </div>
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }

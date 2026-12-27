@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   Bell,
   BellRing,
   Ear,
@@ -12,10 +13,12 @@ import {
   Radio,
   RotateCcw,
   Settings,
+  Shield,
   ShieldCheck,
   Smartphone,
   Sun,
   Trash2,
+  Users,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -24,9 +27,8 @@ import { ApprovalAlertBanner } from "@/components/approval-alert-banner";
 import { MobilePairModal } from "@/components/mobile-pair-modal";
 import { MissionStatusBar } from "@/components/mission-status-bar";
 import { Workshop3DStage } from "@/components/workshop-3d-stage";
-import { WaterfallTimeline } from "@/components/waterfall-timeline";
 import { GuardrailGate, isLiveGuardrailTask } from "@/components/guardrail-gate";
-import { SplitTerminal } from "@/components/split-terminal";
+import { MissionBoardWorkspace } from "@/components/mission-board-workspace";
 import { TeamBotsStudio } from "@/components/phase-a-panels";
 import { ROLE_LABELS, deriveMissionSummary } from "@/lib/workshop-state";
 import type { HudThemeMode } from "@/lib/workshop-scene";
@@ -180,9 +182,19 @@ export default function AgentHudPage() {
       ).length,
     [rawSnapshot.tasks]
   );
+  const elevatedRunningCount = useMemo(
+    () =>
+      rawSnapshot.tasks.filter(
+        (t) =>
+          t.executor !== "aiva_chief" &&
+          t.status === "running" &&
+          t.risk_level !== "low"
+      ).length,
+    [rawSnapshot.tasks]
+  );
   const showGuardrailGate =
     viewMode === "monitor" &&
-    (liveGuardrailCount > 0 || guardrailManualOpen);
+    (pendingApprovalCount > 0 || elevatedRunningCount > 0 || guardrailManualOpen);
 
   // Phase F: auto-hide the mission ribbon when there is nothing to report
   const showMissionBar =
@@ -194,76 +206,84 @@ export default function AgentHudPage() {
   return (
     <main
       data-hud-theme={themeMode}
-      className="flex min-h-screen flex-col gap-3 bg-[#080C14] p-3 text-slate-100"
+      className="flex min-h-screen flex-col gap-2.5 bg-[#080C14] p-2.5 text-slate-100"
     >
-      {/* Top Control Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700/80 bg-[#0F1624] px-4 py-2.5 shadow-lg">
+      {/* Top Control Header — disciplined studio bar: one focal point, quiet utility cluster */}
+      <header className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700/75 bg-[#0F1624] px-3.5 py-2 shadow-sm">
         <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-950/60">
-            <ShieldCheck className="h-4 w-4 text-cyan-400" />
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-cyan-500/35 bg-cyan-950/50">
+            <ShieldCheck className="h-3.5 w-3.5 text-cyan-400" />
           </div>
-          <div>
-            <h1 className="text-sm font-bold text-slate-100">
+          <div className="flex items-baseline gap-2">
+            <h1 className="text-sm font-bold tracking-tight text-slate-100">
               Orbit <span className="text-cyan-400">Studio</span>
             </h1>
-            <p className="text-[11px] text-slate-400">Multi-team AI workspace</p>
+            <span className="hidden text-[11px] text-slate-400 sm:inline">
+              Multi-team AI workspace
+            </span>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Phase F: primary view toggle */}
-          <div className="inline-flex items-center rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
+          {/* Primary view toggle */}
+          <div className="ml-1 inline-flex items-center rounded-lg border border-slate-700/80 bg-slate-900/90 p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setViewMode("monitor")}
-              className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+              className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 font-medium transition-colors ${
                 viewMode === "monitor"
                   ? "bg-cyan-600 text-white"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              📡 Monitor
+              <Activity className="h-3.5 w-3.5" />
+              Monitor
             </button>
             <button
               type="button"
               onClick={() => setViewMode("studio")}
-              className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+              className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 font-medium transition-colors ${
                 viewMode === "studio"
-                  ? "bg-violet-600 text-white"
+                  ? "bg-cyan-600 text-white"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              🏢 Team &amp; Bots
+              <Users className="h-3.5 w-3.5" />
+              Team &amp; Bots
             </button>
           </div>
+        </div>
 
-          {/* Live badge */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Quiet Live & Guardrail indicators (only shout when approval is pending) */}
           {mode === "live" ? (
-            <span className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-950/60 px-2.5 py-1.5 text-xs font-semibold text-cyan-200">
-              <Radio className="h-3.5 w-3.5" />
-              LIVE • {connected ? "ON" : "WAIT"}
+            <span className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-700/75 bg-slate-900/80 px-2.5 text-[11.5px] font-medium text-slate-300">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  connected ? "bg-emerald-400" : "bg-amber-400"
+                }`}
+              />
+              {connected ? "Live" : "Connecting"}
             </span>
           ) : (
             <button
               type="button"
               onClick={() => setMode("live")}
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-950/50 px-2.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-900/60"
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-950/50 px-2.5 text-[11.5px] font-semibold text-amber-200 hover:bg-amber-900/60"
               title="กลับโหมด LIVE"
             >
-              <Radio className="h-3.5 w-3.5" />
-              DEMO — Back to Live
+              <Radio className="h-3 w-3" />
+              Demo — กลับ Live
             </button>
           )}
 
-          {/* Guardrail status pill */}
           {pendingApprovalCount > 0 ? (
             <button
               type="button"
               onClick={() => setViewMode("monitor")}
-              className="inline-flex animate-pulse items-center gap-1 rounded-lg border border-rose-500/60 bg-rose-950/60 px-2.5 py-1.5 text-xs font-bold text-rose-200"
-              title="มีคำสั่งเสี่ยงรออนุมัติ — เปิด 📡 Monitor"
+              className="inline-flex h-7 animate-pulse items-center gap-1.5 rounded-lg border border-rose-500/60 bg-rose-950/60 px-2.5 text-[11.5px] font-bold text-rose-200"
+              title="มีคำสั่งเสี่ยงรออนุมัติ — เปิด Monitor"
             >
-              🛡️ {pendingApprovalCount} Approval
+              <Shield className="h-3.5 w-3.5" />
+              {pendingApprovalCount} รออนุมัติ
             </button>
           ) : (
             <button
@@ -272,104 +292,108 @@ export default function AgentHudPage() {
                 setViewMode("monitor");
                 setGuardrailManualOpen((v) => !v);
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1.5 text-xs font-semibold text-emerald-300"
-              title="ไม่มีคำสั่งเสี่ยงค้าง — คลิกเพื่อเปิด/ปิด Guardrail Gate ใน 📡 Monitor"
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-700/75 bg-slate-900/80 px-2.5 text-[11.5px] font-medium text-slate-300 hover:border-slate-600"
+              title="ไม่มีคำสั่งเสี่ยงค้าง — คลิกเพื่อเปิด/ปิดแผง Guardrail Gate"
             >
-              🛡️ All Clear
+              <Shield className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Guardrail ปกติ</span>
+              {liveGuardrailCount > 0 && (
+                <span className="font-mono text-[10.5px] text-slate-400">
+                  ({liveGuardrailCount})
+                </span>
+              )}
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-              themeMode === "pastel"
-                ? "border-amber-500/50 bg-amber-950/50 text-amber-200 hover:bg-amber-900/60"
-                : "border-violet-500/50 bg-violet-950/60 text-violet-200 hover:bg-violet-900/60"
-            }`}
-            title="สลับธีม Pastel Modern Office / Dark HUD"
-          >
-            {themeMode === "pastel" ? (
-              <>
-                <Sun className="h-3.5 w-3.5" />
-                Pastel Office
-              </>
-            ) : (
-              <>
-                <Moon className="h-3.5 w-3.5" />
-                Dark HUD
-              </>
-            )}
-          </button>
 
           {selectedAgent && (
             <button
               type="button"
               onClick={() => setSelectedAgent(null)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-950/50 px-2.5 text-[11.5px] font-medium text-cyan-200 hover:bg-cyan-900/60"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Filter: {ROLE_LABELS[selectedAgent]} (Reset)
+              <RotateCcw className="h-3 w-3" />
+              {ROLE_LABELS[selectedAgent]} ×
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setSoundEnabled((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
-              soundEnabled
-                ? "border-cyan-500/50 bg-cyan-950/60 text-cyan-200 hover:bg-cyan-900/60"
-                : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
-            }`}
-            title="เปิด/ปิดเสียงเตือนเมื่อมีงานรอ Allow"
-          >
-            {soundEnabled ? (
-              <Volume2 className="h-3.5 w-3.5" />
-            ) : (
-              <VolumeX className="h-3.5 w-3.5" />
-            )}
-            {soundEnabled ? "Sound ON" : "Muted"}
-          </button>
+          {/* Unified quiet utility cluster */}
+          <div className="inline-flex items-center rounded-lg border border-slate-700/75 bg-slate-900/80 p-0.5 text-[11.5px]">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-2 font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100"
+              title="สลับธีม Pastel Modern Office / Dark HUD"
+            >
+              {themeMode === "pastel" ? (
+                <>
+                  <Sun className="h-3.5 w-3.5 text-amber-400" />
+                  <span className="hidden md:inline">Pastel</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="h-3.5 w-3.5 text-cyan-300" />
+                  <span className="hidden md:inline">Dark</span>
+                </>
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={toggleVoice}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
-              voiceEnabled
-                ? "border-emerald-500/50 bg-emerald-950/60 text-emerald-200 hover:bg-emerald-900/60"
-                : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
-            }`}
-            title="เปิด/ปิดเสียงพูดภาษาไทยรายงานสถานะงาน (Web Speech TTS)"
-          >
-            {voiceEnabled ? (
-              <Ear className="h-3.5 w-3.5" />
-            ) : (
-              <EarOff className="h-3.5 w-3.5" />
-            )}
-            {voiceEnabled ? "Voice ON" : "Voice OFF"}
-          </button>
+            <button
+              type="button"
+              onClick={() => setSoundEnabled((v) => !v)}
+              className={`inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors hover:bg-slate-800 ${
+                soundEnabled ? "text-slate-200" : "text-slate-500"
+              }`}
+              title={
+                soundEnabled
+                  ? "เสียงเตือนเปิดอยู่ (คลิกเพื่อปิด)"
+                  : "เสียงเตือนปิดอยู่ (คลิกเพื่อเปิด)"
+              }
+            >
+              {soundEnabled ? (
+                <Volume2 className="h-3.5 w-3.5 text-cyan-400" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden lg:inline">เสียง</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setPairModalOpen(true)}
-            className="inline-flex items-center gap-1 rounded-lg border border-violet-500/50 bg-violet-950/60 px-2.5 py-1.5 text-xs text-violet-200 hover:bg-violet-900/60"
-            title="จับคู่มือถือผ่าน QR (iPhone / Android)"
-          >
-            <Smartphone className="h-3.5 w-3.5" />
-            <QrCode className="h-3.5 w-3.5" />
-            Mobile QR
-          </button>
+            <button
+              type="button"
+              onClick={toggleVoice}
+              className={`inline-flex h-6 items-center gap-1 rounded-md px-2 transition-colors hover:bg-slate-800 ${
+                voiceEnabled ? "text-emerald-300" : "text-slate-500"
+              }`}
+              title="เปิด/ปิดเสียงพูดภาษาไทยรายงานสถานะงาน (Web Speech TTS)"
+            >
+              {voiceEnabled ? (
+                <Ear className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <EarOff className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden lg:inline">TTS</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPairModalOpen(true)}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100"
+              title="จับคู่มือถือผ่าน QR (iPhone / Android)"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">QR</span>
+            </button>
+          </div>
 
           {/* Phase F: Tools popover — secondary controls */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setToolsOpen((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700/75 bg-slate-900/80 px-2.5 text-[11.5px] font-medium text-slate-300 hover:bg-slate-800 hover:text-slate-100"
               title="เครื่องมือเพิ่มเติม"
             >
               <Settings className="h-3.5 w-3.5" />
-              Tools
+              <span className="hidden sm:inline">Tools</span>
             </button>
             {toolsOpen && (
               <>
@@ -487,22 +511,16 @@ export default function AgentHudPage() {
         </div>
       )}
       {viewMode === "monitor" && (
-        <section className="grid flex-1 grid-cols-1 gap-3 lg:grid-cols-12">
-          <div className="h-[360px] lg:col-span-6 lg:h-[400px]">
-            <WaterfallTimeline
-              tasks={snapshot.tasks}
-              selectedAgent={selectedAgent}
-            />
-          </div>
-          <div className="h-[360px] lg:col-span-6 lg:h-[400px]">
-            <SplitTerminal
-              telemetry={snapshot.telemetry}
-              summary={missionSummary}
-              selectedAgent={selectedAgent}
-              prefill={pendingPrefill}
-              onConsumePrefill={() => setPendingPrefill(null)}
-            />
-          </div>
+        <section className="flex-1">
+          <MissionBoardWorkspace
+            rawSnapshot={rawSnapshot}
+            tasks={snapshot.tasks}
+            telemetry={snapshot.telemetry}
+            selectedAgent={selectedAgent}
+            prefill={pendingPrefill}
+            onConsumePrefill={() => setPendingPrefill(null)}
+            onTaskAction={triggerAction}
+          />
         </section>
       )}
 

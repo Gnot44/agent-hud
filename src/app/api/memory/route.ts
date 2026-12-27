@@ -116,13 +116,23 @@ export async function GET(req: NextRequest) {
   const scope: Scope = scopeRaw;
 
   // List mode: no slug -> list available slugs under the scope directory
+  // Only include slugs whose memory file actually exists and has > 0 bytes.
   if (!slugRaw) {
     const dir = scopeDir(scope);
+    const targetName = fileNameFor(scope);
     let slugs: string[] = [];
     try {
       slugs = fs
         .readdirSync(dir, { withFileTypes: true })
-        .filter((e) => e.isDirectory())
+        .filter((e) => {
+          if (!e.isDirectory()) return false;
+          try {
+            const st = fs.statSync(path.join(dir, e.name, targetName));
+            return st.isFile() && st.size > 0;
+          } catch {
+            return false;
+          }
+        })
         .map((e) => e.name)
         .sort();
     } catch {
@@ -266,8 +276,13 @@ export async function DELETE(req: NextRequest) {
   let cleared = false;
   try {
     if (fs.existsSync(file)) {
-      fs.writeFileSync(file, "", "utf-8");
+      fs.unlinkSync(file);
       cleared = true;
+    }
+    try {
+      fs.rmdirSync(path.dirname(file));
+    } catch {
+      // Directory missing or non-empty — leave intact safely
     }
   } catch {
     return NextResponse.json(

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -35,6 +35,7 @@ import {
 } from "@/lib/models-catalog";
 import { ProvidersStudioPanel } from "@/components/providers-studio-panel";
 import { ProjectsStudioPanel } from "@/components/projects-studio-panel";
+import { MemoryStudioPanel } from "@/components/memory-studio-panel";
 import { RoutinesPanel } from "@/components/routines-panel";
 import {
   resolveRosterTeamMeta,
@@ -309,8 +310,7 @@ export function ChangesUndoPanel({
                       {snap.project_name}
                     </span>
                     <span className="shrink-0 rounded border border-cyan-500/40 bg-cyan-950/50 px-1.5 py-0.2 font-mono text-[9px] font-bold uppercase text-cyan-300">
-                      {snap.executor}
-                      {snap.bot_id ? `/${snap.bot_id}` : ""}
+                      {snap.bot_id ? `@${snap.bot_id}` : snap.executor}
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
@@ -386,20 +386,30 @@ export function ChangesUndoPanel({
                         type="button"
                         title="สร้างใบส่งมอบงาน 5 ข้อไปยังช่อง @bot Quick Dispatch"
                         onClick={() => {
+                          const snapSourceLabel = snap.bot_id
+                            ? `@${snap.bot_id}`
+                            : snap.executor;
+                          const snapFeatureTitle = `${snap.project_name} (+${snap.lines_added}/-${snap.lines_deleted})`;
+                          const snapTechSummary =
+                            files
+                              .slice(0, 4)
+                              .map((f) => `${f.action}: ${f.path}`)
+                              .join(", ") || "อัปเดตโค้ดเสร็จสมบูรณ์";
                           window.dispatchEvent(
                             new CustomEvent("agent-hud:prefill-dispatch", {
                               detail: {
                                 target: preferredMarketingBot,
+                                sourceLabel: snapSourceLabel,
+                                projectName: snap.project_name,
+                                featureTitle: snapFeatureTitle,
+                                technicalSummary: snapTechSummary,
+                                isPrivate: snap.is_private,
                                 prompt: buildCrossTeamHandoffBrief({
-                                  sourceLabel: `${snap.executor}${snap.bot_id ? "/" + snap.bot_id : ""}`,
+                                  sourceLabel: snapSourceLabel,
                                   targetBotSlug: preferredMarketingBot,
                                   projectName: snap.project_name,
-                                  featureTitle: `${snap.project_name} (+${snap.lines_added}/-${snap.lines_deleted})`,
-                                  technicalSummary:
-                                    files
-                                      .slice(0, 4)
-                                      .map((f) => `${f.action}: ${f.path}`)
-                                      .join(", ") || "อัปเดตโค้ดเสร็จสมบูรณ์",
+                                  featureTitle: snapFeatureTitle,
+                                  technicalSummary: snapTechSummary,
                                   filesChanged: snap.file_count,
                                   isPrivate: snap.is_private,
                                 }),
@@ -513,8 +523,6 @@ const CORE_ROLE_CARDS: Array<{
   },
 ];
 
-const MEMORY_CAP_BYTES = 2048; // <= 2 KB
-
 /** Phase F + H + I: Team & Bots Studio sub-tabs (full-width studio view). */
 type StudioTab =
   | "bots"
@@ -571,6 +579,7 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
 
   const [showNewBot, setShowNewBot] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [botTeamFilter, setBotTeamFilter] = useState<string>("all");
   // Phase F: Edit Bot mode — slug locked, all fields loaded from the bot row
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
 
@@ -614,28 +623,11 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
   const [roleLocalOnly, setRoleLocalOnly] = useState<Record<string, boolean>>({});
   const [roleMsg, setRoleMsg] = useState<Record<string, string>>({});
 
-  // Memory editor state
-  const [memScope, setMemScope] = useState<"project" | "bot">("project");
-  const [memSlug, setMemSlug] = useState("");
-  const [memContent, setMemContent] = useState("");
-  const [memMsg, setMemMsg] = useState<{ ok: boolean; msg: string } | null>(null);
-  const [memBusy, setMemBusy] = useState(false);
-
-  const memBytes = useMemo(
-    () => new TextEncoder().encode(memContent).length,
-    [memContent]
-  );
-
-  // Phase F: Strict Zero-Memory bots (QA/Critic-style auditors) never store
-  // memory files — mirror the POST /api/memory 400 guard in the UI.
-  const memZeroMemoryBlocked =
-    memScope === "bot" &&
-    memSlug.trim().length > 0 &&
-    bots.some(
-      (b) => b.slug === memSlug.trim() && b.memory_policy === "zero_memory"
-    );
+  const loadInFlightRef = useRef(false);
 
   const loadAll = useCallback(async (forceRefreshModels = false) => {
+    if (loadInFlightRef.current && !forceRefreshModels) return;
+    loadInFlightRef.current = true;
     setLoadError(null);
     try {
       const modelsUrl = forceRefreshModels ? "/api/models?refresh=1" : "/api/models";
@@ -738,6 +730,8 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
       setVaultConfigured(vaultData.configured === true);
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : "Failed to load panel data");
+    } finally {
+      loadInFlightRef.current = false;
     }
   }, []);
 
@@ -1144,104 +1138,6 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
     await handleRoleSwitch(roleKey, nextModel, checked);
   }
 
-  async function handleMemLoad() {
-    setMemBusy(true);
-    setMemMsg(null);
-    try {
-      const params = new URLSearchParams({ scope: memScope });
-      if (memSlug.trim()) params.set("slug", memSlug.trim());
-      const res = await fetch(`/api/memory?${params.toString()}`, {
-        cache: "no-store",
-      });
-      const data = await readJson(res);
-      if (res.ok) {
-        const content =
-          typeof data.content === "string"
-            ? data.content
-            : typeof data.memory === "string"
-              ? data.memory
-              : typeof data.text === "string"
-                ? data.text
-                : "";
-        setMemContent(content);
-        setMemMsg({ ok: true, msg: content ? "✓ Memory loaded." : "Loaded (empty)." });
-      } else {
-        setMemMsg({
-          ok: false,
-          msg: `Load failed (${res.status}): ${typeof data.error === "string" ? data.error : res.statusText}`,
-        });
-      }
-    } catch (e) {
-      setMemMsg({
-        ok: false,
-        msg: e instanceof Error ? e.message : "Network error",
-      });
-    } finally {
-      setMemBusy(false);
-    }
-  }
-
-  async function handleMemSave() {
-    setMemBusy(true);
-    setMemMsg(null);
-    try {
-      const res = await fetch("/api/memory", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          scope: memScope,
-          slug: memSlug.trim(),
-          content: memContent,
-        }),
-      });
-      const data = await readJson(res);
-      setMemMsg(
-        res.ok
-          ? { ok: true, msg: `✓ Memory saved (${memBytes} B).` }
-          : {
-              ok: false,
-              msg: `Save failed (${res.status}): ${typeof data.error === "string" ? data.error : res.statusText}`,
-            }
-      );
-    } catch (e) {
-      setMemMsg({
-        ok: false,
-        msg: e instanceof Error ? e.message : "Network error",
-      });
-    } finally {
-      setMemBusy(false);
-    }
-  }
-
-  async function handleMemClear() {
-    setMemBusy(true);
-    setMemMsg(null);
-    try {
-      const params = new URLSearchParams({ scope: memScope });
-      if (memSlug.trim()) params.set("slug", memSlug.trim());
-      const res = await fetch(`/api/memory?${params.toString()}`, {
-        method: "DELETE",
-      });
-      const data = await readJson(res);
-      if (res.ok) {
-        setMemContent("");
-        setMemMsg({ ok: true, msg: "✓ Memory cleared." });
-      } else {
-        setMemMsg({
-          ok: false,
-          msg: `Clear failed (${res.status}): ${typeof data.error === "string" ? data.error : res.statusText}`,
-        });
-      }
-    } catch (e) {
-      setMemMsg({
-        ok: false,
-        msg: e instanceof Error ? e.message : "Network error",
-      });
-    } finally {
-      setMemBusy(false);
-    }
-  }
-
   const effectiveModel =
     form.model === "__custom__" ? form.customModel.trim() : form.model;
 
@@ -1370,1101 +1266,1262 @@ function BotsStudioCore({ studioTab, onStudioTabChange }: BotsStudioCoreProps) {
         </div>
       )}
 
-      {/* Phase I: Unified Core System Roles + Custom Bot Roster */}
-      {showSection("bots") && (
-      <>
-      <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
-        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
-              🛠️ หุ่นหลักประจำระบบ (Core System Roles){" "}
-              <span className="rounded bg-slate-800 px-1.5 font-mono text-[9px] text-slate-400">
-                3
-              </span>
-            </h3>
-            <span className="text-[9px] text-slate-500">
-              (หุ่นระบบถาวร ลบไม่ได้ — เลือกโมเดลและติ๊ก 🔒 LOCAL-ONLY ได้เหมือนบอททุกตัว; ส่วน PM หลัก Antigravity &amp; AIVA Chief ควบคุมจากแอปต้นทาง)
-            </span>
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          {CORE_ROLE_CARDS.map((role) => {
-            const lockedLocal = roleLocalOnly[role.key] === true;
-            const currentModel = roleModels[role.key] ?? DEFAULT_LOCAL_MODEL;
-            const isLocal = isTrustedLocalModel(currentModel);
-            const usesDirect = isDirectApiModel(currentModel);
-            const baseRoleOpts = lockedLocal
-              ? sortedModels.filter((m) => isTrustedLocalModel(m))
-              : sortedModels;
-            const roleOpts =
-              currentModel && !baseRoleOpts.includes(currentModel)
-                ? [currentModel, ...baseRoleOpts]
-                : baseRoleOpts;
-            const roleScores = scores
-              .filter((s) => (s.role_key ?? s.role) === role.key)
-              .slice(0, 2);
+      {/* Phase I / Redesigned Bots Management Studio (UI-only — zero data changes) */}
+      {showSection("bots") && (() => {
+        const teamTabsMap = new Map<string, string>();
+        for (const b of bots) {
+          const m = resolveRosterTeamMeta({
+            slug: b.slug,
+            team: b.team,
+            color: b.color,
+            hat: b.hat,
+            skills: Array.isArray(b.skills) ? (b.skills as string[]) : undefined,
+          });
+          const td = getDepartmentTheme(m.team);
+          const lbl =
+            typeof b.team_label === "string" && b.team_label.trim()
+              ? b.team_label.trim()
+              : td.label;
+          if (!teamTabsMap.has(m.team)) teamTabsMap.set(m.team, lbl);
+        }
+        const teamFilterOptions = [...teamTabsMap.entries()];
+        const visibleBots =
+          botTeamFilter === "all"
+            ? bots
+            : bots.filter((b) => {
+                const m = resolveRosterTeamMeta({
+                  slug: b.slug,
+                  team: b.team,
+                  color: b.color,
+                  hat: b.hat,
+                  skills: Array.isArray(b.skills) ? (b.skills as string[]) : undefined,
+                });
+                return m.team === botTeamFilter;
+              });
 
-            return (
-              <div
-                key={role.key}
-                className="rounded-md border border-slate-800 bg-slate-950/60 px-2 py-1.5"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-[11px] font-bold text-cyan-300">
-                        {role.label}
-                      </span>
-                      <span className="rounded bg-slate-800 px-1 py-0.2 font-mono text-[9px] text-slate-400">
-                        @{role.slug}
-                      </span>
-                      <span
-                        className={`inline-flex items-center rounded border px-1 py-0.2 text-[9px] font-bold ${role.teamPillCls}`}
-                      >
-                        {role.teamBadge}
-                      </span>
-                      {lockedLocal ? (
-                        <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/40 bg-violet-950/50 px-1 py-0.2 font-mono text-[9px] font-bold text-violet-300">
-                          <Lock className="h-2.5 w-2.5" />
-                          LOCAL-ONLY
-                        </span>
-                      ) : isLocal ? (
-                        <span className="inline-flex items-center gap-0.5 rounded border border-emerald-500/40 bg-emerald-950/40 px-1 py-0.2 font-mono text-[9px] font-bold text-emerald-300">
-                          🔒 LOCAL MODEL
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-950/60 px-1 py-0.2 font-mono text-[9px] font-bold text-amber-300">
-                          ☁️ NON-LOCAL (CLOUD)
-                        </span>
-                      )}
-                      <span
-                        className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.2 font-mono text-[9px] font-bold ${
-                          role.zeroMemory
-                            ? "border-slate-500/50 bg-slate-800/80 text-slate-300"
-                            : "border-emerald-500/40 bg-emerald-950/50 text-emerald-300"
-                        }`}
-                      >
-                        {role.zeroMemory ? "🧼 STRICT ZERO-MEMORY" : "🧠 MEMORY ≤2KB"}
-                      </span>
-                      {usesDirect && (
-                        <span
-                          className="inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-950/50 px-1 py-0.2 text-[9px] font-bold text-amber-200"
-                          title={DIRECT_API_CAPABILITY_BADGE}
-                        >
-                          💬 ตอบข้อความ/สรุปงานเท่านั้น (Direct API)
-                        </span>
-                      )}
-                      {roleScores.map((s, idx) => (
-                        <span
-                          key={idx}
-                          className="rounded border border-amber-500/30 bg-amber-950/30 px-1 py-0.2 font-mono text-[9px] text-amber-300"
-                        >
-                          ★ {typeof s.score === "number" ? s.score : "—"}
-                        </span>
-                      ))}
-                    </div>
-                    <p className="mt-0.5 text-[9px] text-slate-500">
-                      {role.description}
-                    </p>
-                  </div>
-
-                  <div className="flex shrink-0 flex-col items-end gap-1">
-                    <select
-                      aria-label={`Model ของ ${role.label}`}
-                      className="w-56 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[9px] text-slate-200 focus:border-cyan-500/60 focus:outline-none"
-                      value={currentModel}
-                      onChange={(e) =>
-                        void handleRoleSwitch(role.key, e.target.value)
-                      }
-                    >
-                      {roleOpts.map((m) => (
-                        <option key={m} value={m}>
-                          {formatModelOptionLabel(m)}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="flex items-center gap-2">
-                      <label
-                        className="inline-flex cursor-pointer items-center gap-1 text-[9px] font-semibold text-slate-300"
-                        title="เมื่อติ๊ก หุ่นหลักตัวนี้จะอนุญาตเฉพาะโมเดล Local เท่านั้น (หากเลือก Cloud ค้างไว้ ระบบจะสลับกลับเป็น Local เริ่มต้นให้อัตโนมัติ)"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={lockedLocal}
-                          onChange={(e) =>
-                            void handleCoreRoleLocalOnlyToggle(
-                              role.key,
-                              e.target.checked
-                            )
-                          }
-                        />
-                        <span>🔒 ล็อก LOCAL-ONLY</span>
-                      </label>
-                      {roleMsg[role.key] && (
-                        <span
-                          className={`max-w-44 truncate text-[8px] ${
-                            roleMsg[role.key].startsWith("✓")
-                              ? "text-emerald-400"
-                              : "text-rose-400"
-                          }`}
-                        >
-                          {roleMsg[role.key]}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {!isLocal && (
-                  <div className="mt-1.5 flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-950/35 px-2 py-1 text-[9px] font-semibold text-amber-200">
-                    <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
-                    <span>
-                      ⚠️ โมเดล Cloud (Non-Local): ข้อมูลงานจะถูกส่งประมวลผลนอกเครื่อง — ใช้กับโปรเจกต์ทั่วไปได้ แต่ระบบจะบล็อกอัตโนมัติในโปรเจกต์ที่ตั้งค่า 🔒 Local-Only (ยกเว้นปรึกษาข้อความผ่าน 💬 Direct API ในโหมด 📐 Hybrid)
-                    </span>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
-        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
-              Bot Roster{" "}
-              <span className="rounded bg-slate-800 px-1.5 font-mono text-[9px] text-slate-400">
-                {bots.length}
-              </span>
-            </h3>
-            <span className="text-[9px] text-slate-500">
-              (บอท 🔒 LOCAL-ONLY จะแสดงเฉพาะโมเดล Local; บอททั่วไป/Marketing เลือก Cloud Model ได้ครบ)
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              className={BTN_CLS}
-              title="ดึงรายชื่อโมเดลที่เพิ่งเพิ่มใน OpenCode Desktop ล่าสุด"
-              onClick={() => void loadAll(true)}
+        return (
+          <div className="space-y-4">
+            {/* 1) Core System Roles — compact 3-column horizontal strip */}
+            <section
+              aria-label="หุ่นหลักประจำระบบ"
+              className="overflow-hidden rounded-xl border border-slate-800 bg-[#0F1624]"
             >
-              <RefreshCw className="h-3 w-3" />
-              ซิงก์โมเดล
-            </button>
-            <button
-              type="button"
-              className={BTN_CLS}
-              onClick={() => setShowNewBot((v) => !v)}
-            >
-              <Plus className="h-3 w-3" />
-              New Bot
-            </button>
-          </div>
-        </div>
-
-        {bots.length === 0 && !showNewBot && (
-          <p className="py-2 text-center text-[11px] text-slate-500">
-            No bots registered yet.
-          </p>
-        )}
-
-        <div className="space-y-1.5">
-          {bots.map((bot) => {
-            const meta = resolveRosterTeamMeta({
-              slug: bot.slug,
-              team: bot.team,
-              color: bot.color,
-              hat: bot.hat,
-              skills: Array.isArray(bot.skills) ? (bot.skills as string[]) : undefined,
-            });
-            const teamDisplay = getDepartmentTheme(meta.team);
-            // Task 1.3: honor the bot's explicit team_label over the slug-derived badge
-            const teamLabelOverride =
-              typeof bot.team_label === "string" && bot.team_label.trim()
-                ? bot.team_label.trim()
-                : "";
-            const teamPillText = teamLabelOverride || teamDisplay.badge;
-            const botLocalOnly = bot.local_only === true || bot.localOnly === true;
-            const isZeroMemory = bot.memory_policy === "zero_memory";
-            const exclusiveSet = new Set(
-              Array.isArray(bot.exclusive_skills)
-                ? (bot.exclusive_skills as unknown[]).map(skillLabel)
-                : []
-            );
-            const botSkills = Array.isArray(bot.skills)
-              ? (bot.skills as unknown[]).map(skillLabel).filter((s) => s.length > 0)
-              : [];
-            const roleKey = `bot:${bot.slug}`;
-            const currentBotModel =
-              roleModels[roleKey] ??
-              (typeof bot.model === "string" && bot.model
-                ? bot.model
-                : DEFAULT_LOCAL_MODEL);
-            const baseInlineOptions = botLocalOnly
-              ? sortedModels.filter((m) => isTrustedLocalModel(m))
-              : sortedModels;
-            const misconfiguredLocalOnly =
-              botLocalOnly && !isTrustedLocalModel(currentBotModel);
-            const inlineOptions =
-              currentBotModel && !baseInlineOptions.includes(currentBotModel)
-                ? [currentBotModel, ...baseInlineOptions]
-                : baseInlineOptions;
-            const usesDirectApi = isDirectApiModel(currentBotModel);
-            return (
-              <div
-                key={bot.slug}
-                className="rounded-md border border-slate-800 bg-slate-950/60 px-2 py-1.5"
-              >
-                <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-[11px] font-semibold text-slate-100">
-                        {bot.name || bot.slug}
-                      </span>
-                      <span className="rounded bg-slate-800 px-1 py-0.2 font-mono text-[9px] text-slate-400">
-                        @{bot.slug}
-                      </span>
-                      <span
-                        className={`inline-flex items-center rounded border px-1 py-0.2 text-[9px] font-bold ${teamDisplay.pillCls}`}
-                        title={`ทีม: ${teamPillText}`}
-                      >
-                        {teamPillText}
-                      </span>
-                      <span className="rounded bg-slate-800/70 px-1 py-0.2 font-mono text-[9px] text-slate-400">
-                        {meta.hat}
-                      </span>
-                      {botLocalOnly ? (
-                        <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/40 bg-violet-950/50 px-1 py-0.2 font-mono text-[9px] font-bold text-violet-300">
-                          <Lock className="h-2.5 w-2.5" />
-                          LOCAL-ONLY
-                        </span>
-                      ) : !isTrustedLocalModel(currentBotModel) ? (
-                        <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-950/60 px-1 py-0.2 font-mono text-[9px] font-bold text-amber-300">
-                          ☁️ NON-LOCAL (CLOUD)
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-0.5 rounded border border-emerald-500/40 bg-emerald-950/40 px-1 py-0.2 font-mono text-[9px] font-bold text-emerald-300">
-                          🔒 LOCAL MODEL
-                        </span>
-                      )}
-                      <span
-                        className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.2 font-mono text-[9px] font-bold ${
-                          isZeroMemory
-                            ? "border-slate-500/50 bg-slate-800/80 text-slate-300"
-                            : "border-emerald-500/40 bg-emerald-950/50 text-emerald-300"
-                        }`}
-                        title={
-                          isZeroMemory
-                            ? "Strict Zero-Memory ไร้ความจำสะสม — ผู้ตรวจสอบ/กันอคติ"
-                            : "🧠 มีความจำบทเรียน ≤ 2 KB"
-                        }
-                      >
-                        {isZeroMemory ? "🧼 ZERO-MEMORY" : "🧠 MEMORY ≤2KB"}
-                      </span>
-                      {usesDirectApi && (
-                        <span
-                          className="inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-950/50 px-1 py-0.2 text-[9px] font-bold text-amber-200"
-                          title={DIRECT_API_CAPABILITY_BADGE}
-                        >
-                          💬 ตอบข้อความ/สรุปงานเท่านั้น (Direct API)
-                        </span>
-                      )}
-                      {misconfiguredLocalOnly && (
-                        <span
-                          className="inline-flex items-center gap-0.5 rounded border border-rose-500/60 bg-rose-950/60 px-1 py-0.2 text-[9px] font-bold text-rose-300"
-                          title="โมเดลปัจจุบันไม่ได้เปิดสวิตช์ Trusted LOCAL-ONLY — กรุณาเลือกโมเดลใหม่หรือเปิดสวิตช์ในแท็บ AI Models & API"
-                        >
-                          ⚠️ โมเดลไม่อยู่ในกลุ่ม LOCAL-ONLY
-                        </span>
-                      )}
-                    </div>
-                    {typeof bot.description === "string" && bot.description && (
-                      <p className="mt-0.5 truncate text-[9px] text-slate-500">
-                        {bot.description}
-                      </p>
-                    )}
-                    {botSkills.length > 0 && (
-                      <div className="mt-1 flex flex-wrap items-center gap-1">
-                        {botSkills.map((sk) => (
-                          <span
-                            key={sk}
-                            className={`rounded px-1 py-0.2 font-mono text-[9px] ${
-                              exclusiveSet.has(sk)
-                                ? "border border-violet-500/40 bg-violet-950/40 text-violet-300"
-                                : "bg-slate-800/70 text-slate-400"
-                            }`}
-                            title={
-                              exclusiveSet.has(sk)
-                                ? `Bot-exclusive skill: ${bot.slug}/skills/${sk}/SKILL.md`
-                                : sk
-                            }
-                          >
-                            {exclusiveSet.has(sk) ? "★ " : ""}
-                            {sk}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 flex-col items-end gap-1">
-                    {/* Phase F: inline per-bot model selector (2-way sync with bot.md) */}
-                    <select
-                      aria-label={`Model ของ ${bot.slug}`}
-                      title={
-                        botLocalOnly
-                          ? "บอทนี้ล็อก 🔒 LOCAL-ONLY จึงแสดงเฉพาะโมเดล Local — หากต้องการใช้ Google/Cloud ให้กด ✏️ Edit ปลด local_only ก่อน"
-                          : `เลือกโมเดลของ @${bot.slug}`
-                      }
-                      className="w-48 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[9px] text-slate-200 focus:border-cyan-500/60 focus:outline-none"
-                      value={
-                        roleModels[roleKey] ??
-                        (typeof bot.model === "string" && bot.model
-                          ? bot.model
-                          : inlineOptions[0] ?? "")
-                      }
-                      onChange={(e) => void handleRoleSwitch(roleKey, e.target.value)}
-                    >
-                      {inlineOptions.map((m) => (
-                        <option key={m} value={m}>
-                          {formatModelOptionLabel(m)}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => startEditBot(bot)}
-                        className="rounded-md border border-cyan-500/40 bg-cyan-950/40 p-1 text-cyan-300 hover:bg-cyan-900/50"
-                        title={`Edit ${bot.slug}`}
-                      >
-                        <Pencil className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteBot(bot.slug)}
-                        className="rounded-md border border-rose-500/40 bg-rose-950/40 p-1 text-rose-300 hover:bg-rose-900/50"
-                        title={`Delete ${bot.slug}`}
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    </div>
-                    {roleMsg[roleKey] && (
-                      <span
-                        className={`max-w-36 truncate text-[8px] ${
-                          roleMsg[roleKey].startsWith("✓")
-                            ? "text-emerald-400"
-                            : "text-rose-400"
-                        }`}
-                      >
-                        {roleMsg[roleKey]}
-                      </span>
-                    )}
-                  </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/60 px-4 py-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-100">
+                    หุ่นหลักประจำระบบ
+                  </h3>
+                  <span className="rounded-full bg-slate-800/90 px-2 py-0.5 text-xs font-medium text-slate-300">
+                    3 ตัวถาวร
+                  </span>
+                  <span className="hidden text-xs text-slate-400 md:inline">
+                    เลือกโมเดลและล็อก Local-Only ได้อิสระ (ส่วน PM หลักควบคุมจากแอปต้นทาง)
+                  </span>
                 </div>
-                {!isTrustedLocalModel(currentBotModel) && (
-                  <div className="mt-1.5 flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-950/35 px-2 py-1 text-[9px] font-semibold text-amber-200">
-                    <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
-                    <span>
-                      ⚠️ โมเดล Cloud (Non-Local): ข้อมูลงานจะถูกส่งประมวลผลนอกเครื่อง — ระบบจะบล็อกอัตโนมัติในโปรเจกต์ 🔒 Local-Only (โหมด 📐 Hybrid อนุญาตเฉพาะปรึกษาข้อความผ่าน 💬 Direct API)
-                    </span>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        {/* New / Edit bot form */}
-        {showNewBot && (
-          <div className="mt-2 space-y-2 rounded-md border border-cyan-500/30 bg-slate-950/70 p-2">
-            <div className="flex items-center justify-between gap-2">
-              <h4 className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">
-                {editingSlug ? `✏️ Edit Bot — ${editingSlug}` : "➕ New Bot"}
-              </h4>
-              {editingSlug && (
-                <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.2 font-mono text-[9px] text-slate-400">
-                  slug locked
-                </span>
-              )}
-            </div>
-            {!editingSlug && (
-              <div className="flex items-center gap-2">
-                <label className="text-[10px] font-semibold text-slate-400">
-                  Quick Preset
-                </label>
-                <select
-                  className={INPUT_CLS}
-                  value=""
-                  onChange={(e) => e.target.value && applyPreset(e.target.value)}
-                >
-                  <option value="">— choose preset —</option>
-                  {presets.map((p) => (
-                    <option key={p.slug} value={p.slug}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                className={INPUT_CLS}
-                placeholder="Name"
-                value={form.name}
-                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-              />
-              <input
-                className={`${INPUT_CLS} ${editingSlug ? "opacity-60" : ""}`}
-                placeholder="slug (a-z0-9_-)"
-                value={form.slug}
-                readOnly={editingSlug !== null}
-                onChange={(e) => setForm((f) => ({ ...f, slug: e.target.value }))}
-              />
-              <input
-                className={INPUT_CLS}
-                placeholder="Working directory"
-                value={form.working_dir}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, working_dir: e.target.value }))
-                }
-              />
-              <div className="flex gap-1">
-                <select
-                  className={INPUT_CLS}
-                  value={form.model}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, model: e.target.value }))
-                  }
-                >
-                  <option value="">— model —</option>
-                  {modelOptions.map((m) => (
-                    <option key={m} value={m}>
-                      {formatModelOptionLabel(m)}
-                    </option>
-                  ))}
-                  <option value="__custom__">custom…</option>
-                </select>
-                {form.model === "__custom__" && (
-                  <input
-                    className={INPUT_CLS}
-                    placeholder="model id"
-                    value={form.customModel}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, customModel: e.target.value }))
-                    }
-                  />
-                )}
-              </div>
-            </div>
-            {effectiveModel && (
-              <div
-                className={`rounded border px-2 py-1 text-[10px] font-semibold ${
-                  isTrustedLocalModel(effectiveModel)
-                    ? "border-violet-500/40 bg-violet-950/35 text-violet-200"
-                    : "border-amber-500/40 bg-amber-950/35 text-amber-200"
-                }`}
-              >
-                {isTrustedLocalModel(effectiveModel)
-                  ? isBuiltinLocalModel(effectiveModel)
-                    ? `🔒 โมเดล Local ภายในเครื่อง (${effectiveModel}) — ทำงานในบอทและโปรเจกต์ที่ล็อก Local-Only ได้`
-                    : `🔒 โมเดลนี้อนุญาตทำงาน Local ได้ (${effectiveModel}) — ใช้กับบอทและโปรเจกต์ที่ล็อก Local-Only ได้ตามสิทธิ์ที่คุณอนุมัติไว้`
-                  : `☁️ โมเดล Cloud ปกติ (${effectiveModel}) — ใช้ในบอท/โปรเจกต์ที่ล็อก Local-Only ไม่ได้ (คลิกอนุญาตรายโมเดลได้ที่แท็บ 🔌 AI Models & API)`}
-              </div>
-            )}
-            {effectiveModel && !isModelProviderConnected(effectiveModel) && (
-              <div className="rounded border border-amber-500/40 bg-amber-950/40 px-2 py-1 text-[10px] text-amber-200">
-                ⚠️ Provider ของโมเดล <code>{effectiveModel}</code> ยังไม่ได้ผูก API Key — สามารถตั้งค่าคีย์ได้ในแท็บ <strong>🔌 AI Models &amp; API</strong> หรือสลับไปใช้โมเดล 🟢
-              </div>
-            )}
-            {effectiveModel && isDirectApiModel(effectiveModel) && (
-              <div className="rounded border border-amber-500/40 bg-amber-950/40 px-2 py-1 text-[10px] font-semibold text-amber-200">
-                {DIRECT_API_CAPABILITY_BADGE}
-              </div>
-            )}
-            {duplicateNewSlug && (
-              <div className="rounded border border-amber-500/40 bg-amber-950/40 px-2 py-1 text-[10px] text-amber-200">
-                ⚠️ มีบอท <code>@{form.slug.trim()}</code> อยู่ในระบบแล้ว — กดปุ่ม ✏️ Edit บนการ์ดบอทเพื่อแก้ไข หรือตั้ง slug ใหม่เพื่อไม่ให้ทับบอทเดิม
-              </div>
-            )}
-            <input
-              className={INPUT_CLS}
-              placeholder="Description (สรุปสั้น ๆ ที่แสดงบนการ์ดบอท)"
-              value={form.description}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, description: e.target.value }))
-              }
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="เลือกทีม/แผนกของบอท"
-                className={INPUT_CLS}
-                style={{ width: "auto" }}
-                value={form.team}
-                onChange={(e) => {
-                  const t = e.target.value;
-                  if (t === "__custom__") {
-                    setForm((f) => ({ ...f, team: "__custom__" }));
-                    return;
-                  }
-                  const d = getDepartmentTheme(t);
-                  const bp = DEPARTMENT_BLUEPRINTS.find((b) => b.id === t);
-                  setForm((f) => ({
-                    ...f,
-                    team: t,
-                    hat: d.hat,
-                    color: d.color,
-                    // Blueprint departments carry a default local-only policy
-                    ...(bp ? { local_only: bp.localOnlyDefault } : {}),
-                  }));
-                }}
-              >
-                <option value="office">💚 Executive &amp; Office</option>
-                <option value="marketing">🩷 Marketing &amp; Creative</option>
-                <option value="engineering">🧡 Engineering &amp; QA</option>
-                <option value="command">🩵 Command &amp; Strategy</option>
-                {DEPARTMENT_BLUEPRINTS.map((bp) => (
-                  <option key={bp.id} value={bp.id}>
-                    {bp.badge}
-                  </option>
-                ))}
-                <option value="__custom__">🏢 Custom department…</option>
-              </select>
-              {form.team === "__custom__" && (
-                <input
-                  className={INPUT_CLS}
-                  style={{ width: "auto" }}
-                  placeholder="custom-dept (a-z0-9_-)"
-                  value={form.customTeam}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, customTeam: e.target.value }))
-                  }
-                />
-              )}
-              <input
-                className={INPUT_CLS}
-                style={{ width: "auto" }}
-                placeholder="Department label (optional)"
-                value={form.teamLabel}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, teamLabel: e.target.value }))
-                }
-              />
-              <select
-                aria-label="เลือกหมวกตัวละคร 3D"
-                className={INPUT_CLS}
-                style={{ width: "auto" }}
-                value={form.hat}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, hat: e.target.value as RosterHatStyle }))
-                }
-              >
-                <option value="headset">headset</option>
-                <option value="beret">beret</option>
-                <option value="hardhat">hardhat</option>
-                <option value="glasses">glasses</option>
-                <option value="crown">crown</option>
-                <option value="antenna">antenna</option>
-              </select>
-              {/* Phase F: color picker + hex input */}
-              <span className="inline-flex items-center gap-1">
-                <input
-                  type="color"
-                  aria-label="สีตัวละคร 3D ของบอท"
-                  value={/^#[0-9a-fA-F]{6}$/.test(form.color) ? form.color : "#34d399"}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, color: e.target.value }))
-                  }
-                  className="h-5 w-6 cursor-pointer rounded border border-slate-700 bg-slate-950 p-0"
-                />
-                <input
-                  className={`${INPUT_CLS} w-20 font-mono`}
-                  placeholder="#34d399"
-                  value={form.color}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, color: e.target.value }))
-                  }
-                />
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-1.5 text-[10px] text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={form.local_only}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setForm((f) => {
-                      if (!checked) return { ...f, local_only: false };
-                      // Phase E: local-only bots can't keep a cloud model —
-                      // fall back to the default local model (API 400 guard).
-                      const current =
-                        f.model === "__custom__"
-                          ? f.customModel.trim()
-                          : f.model;
-                      return {
-                        ...f,
-                        local_only: true,
-                        ...(current && !isTrustedLocalModel(current)
-                          ? { model: DEFAULT_LOCAL_MODEL, customModel: "" }
-                          : {}),
-                      };
-                    });
-                  }}
-                  className="h-3 w-3 accent-cyan-500"
-                />
-                local_only
-              </label>
-              <select
-                className={INPUT_CLS}
-                style={{ width: "auto" }}
-                value={form.memory_policy}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, memory_policy: e.target.value }))
-                }
-                title="Memory Policy — ความจำบทเรียนของบอท"
-              >
-                <option value="persistent">
-                  🧠 มีความจำบทเรียน ≤ 2 KB (สายลงมือทำ)
-                </option>
-                <option value="capped">
-                  🧠 มีความจำบทเรียน ≤ 2 KB (จำกัดขนาด)
-                </option>
-                <option value="zero_memory">
-                  🧼 Strict Zero-Memory ไร้ความจำสะสม (ผู้ตรวจสอบ/กันอคติ)
-                </option>
-              </select>
-            </div>
-            <div>
-              <span className="text-[10px] font-semibold text-slate-400">
-                Skills
-              </span>
-              <div className="mt-1 flex flex-wrap gap-1.5">
-                {availableSkills.map((s) => {
-                  const label = skillLabel(s);
-                  return (
-                    <label
-                      key={label}
-                      className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={form.skills.includes(label)}
-                        onChange={(e) =>
-                          setForm((f) => ({
-                            ...f,
-                            skills: e.target.checked
-                              ? [...f.skills, label]
-                              : f.skills.filter((x) => x !== label),
-                          }))
-                        }
-                        className="h-3 w-3 accent-cyan-500"
-                      />
-                      {label}
-                    </label>
-                  );
-                })}
-                {/* Phase F: skills already assigned but not in the shared
-                    catalog (bot-exclusive <slug>/skills/<skill>/SKILL.md) */}
-                {form.skills
-                  .filter(
-                    (sk) =>
-                      !availableSkills.some((s) => skillLabel(s) === sk)
-                  )
-                  .map((sk) => (
-                    <span
-                      key={sk}
-                      className="inline-flex items-center gap-1 rounded border border-violet-500/40 bg-violet-950/40 px-1.5 py-0.5 text-[10px] text-violet-300"
-                      title={`Bot-exclusive skill: ${sk}`}
-                    >
-                      ★ {sk}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setForm((f) => ({
-                            ...f,
-                            skills: f.skills.filter((x) => x !== sk),
-                          }))
-                        }
-                        title={`Remove ${sk}`}
-                        className="font-bold text-violet-400 hover:text-rose-300"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-              </div>
-              {/* Phase F: quick-assign a newly installed skill slug */}
-              <div className="mt-1.5 flex items-center gap-1.5">
-                <input
-                  className={INPUT_CLS}
-                  style={{ width: "auto" }}
-                  placeholder="+ Add skill slug"
-                  value={skillInput}
-                  onChange={(e) => setSkillInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      addSkillSlug();
-                    }
-                  }}
-                />
                 <button
                   type="button"
-                  className={BTN_CLS}
-                  disabled={!skillInput.trim()}
-                  onClick={addSkillSlug}
+                  title="ดึงรายชื่อโมเดลที่เพิ่งเพิ่มใน OpenCode Desktop ล่าสุด"
+                  onClick={() => void loadAll(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-slate-600 hover:text-slate-100"
                 >
-                  <Plus className="h-3 w-3" />
-                  Add
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  ซิงก์โมเดล
                 </button>
               </div>
-            </div>
-            <textarea
-              className={`${INPUT_CLS} min-h-16 resize-y`}
-              placeholder="Persona / instructions…"
-              value={form.persona}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, persona: e.target.value }))
-              }
-            />
-            {formMsg && (
-              <div
-                className={`rounded border px-2 py-1 text-[10px] font-semibold ${
-                  formMsg.ok
-                    ? "border-emerald-500/40 bg-emerald-950/40 text-emerald-300"
-                    : "border-rose-500/40 bg-rose-950/40 text-rose-300"
-                }`}
-              >
-                {formMsg.msg}
-              </div>
-            )}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                className={BTN_CLS}
-                onClick={stopEditBot}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={formBusy || !form.slug.trim() || !effectiveModel}
-                onClick={() => void handleSaveBot()}
-                className="inline-flex items-center gap-1 rounded-md border border-cyan-500/50 bg-cyan-950/50 px-2.5 py-1 text-[10px] font-bold text-cyan-200 hover:bg-cyan-900/50 disabled:opacity-40"
-              >
-                {formBusy ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Save className="h-3 w-3" />
-                )}
-                {editingSlug ? "Update Bot" : "Save Bot"}
-              </button>
-            </div>
-          </div>
-        )}
 
-        {/* Import bot.md */}
-        <div className="mt-2">
-          <button
-            type="button"
-            className={BTN_CLS}
-            onClick={() => setShowImport((v) => !v)}
-          >
-            <Upload className="h-3 w-3" />
-            {showImport ? "Hide Import" : "Import bot.md"}
-          </button>
-          {showImport && (
-            <div className="mt-1.5 space-y-1.5">
-              <textarea
-                className={`${INPUT_CLS} min-h-20 resize-y font-mono`}
-                placeholder="Paste bot.md markdown…"
-                value={importMd}
-                onChange={(e) => setImportMd(e.target.value)}
-              />
-              {importMsg && (
-                <div
-                  className={`rounded border px-2 py-1 text-[10px] font-semibold ${
-                    importMsg.ok
-                      ? "border-emerald-500/40 bg-emerald-950/40 text-emerald-300"
-                      : "border-rose-500/40 bg-rose-950/40 text-rose-300"
-                  }`}
-                >
-                  {importMsg.msg}
+              <div className="grid grid-cols-1 divide-y divide-slate-800/80 lg:grid-cols-3 lg:divide-x lg:divide-y-0">
+                {CORE_ROLE_CARDS.map((role) => {
+                  const lockedLocal = roleLocalOnly[role.key] === true;
+                  const currentModel = roleModels[role.key] ?? DEFAULT_LOCAL_MODEL;
+                  const isLocal = isTrustedLocalModel(currentModel);
+                  const usesDirect = isDirectApiModel(currentModel);
+                  const baseRoleOpts = lockedLocal
+                    ? sortedModels.filter((m) => isTrustedLocalModel(m))
+                    : sortedModels;
+                  const roleOpts =
+                    currentModel && !baseRoleOpts.includes(currentModel)
+                      ? [currentModel, ...baseRoleOpts]
+                      : baseRoleOpts;
+                  const latestScore = scores.find(
+                    (s) => (s.role_key ?? s.role) === role.key
+                  );
+
+                  return (
+                    <div
+                      key={role.key}
+                      className="flex flex-col justify-between gap-3 p-4 transition-colors hover:bg-slate-900/35"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="truncate text-sm font-bold text-slate-100">
+                              {role.label}
+                            </span>
+                            <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[11px] text-slate-400">
+                              @{role.slug}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {latestScore && typeof latestScore.score === "number" && (
+                              <span
+                                className="rounded-full bg-slate-800/90 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-300"
+                                title="คะแนนประเมินล่าสุด"
+                              >
+                                ★ {latestScore.score}
+                              </span>
+                            )}
+                            <span
+                              title={
+                                lockedLocal
+                                  ? "ล็อก Local-Only: อนุญาตเฉพาะโมเดล Local"
+                                  : isLocal
+                                    ? "กำลังใช้โมเดล Local ในเครื่อง"
+                                    : "โมเดล Cloud: ระบบจะบล็อกอัตโนมัติในโปรเจกต์ Local-Only"
+                              }
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                lockedLocal
+                                  ? "border border-violet-500/40 bg-violet-950/60 text-violet-300"
+                                  : isLocal
+                                    ? "border border-emerald-500/40 bg-emerald-950/50 text-emerald-300"
+                                    : "border border-amber-500/50 bg-amber-950/60 text-amber-300"
+                              }`}
+                            >
+                              {lockedLocal && <Lock className="h-2.5 w-2.5" />}
+                              {lockedLocal
+                                ? "Local-Only"
+                                : isLocal
+                                  ? "Local"
+                                  : "Cloud"}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="mt-1 text-xs leading-5 text-slate-400">
+                          {role.description}
+                        </p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <select
+                          aria-label={`Model ของ ${role.label}`}
+                          className="w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                          value={currentModel}
+                          onChange={(e) =>
+                            void handleRoleSwitch(role.key, e.target.value)
+                          }
+                        >
+                          {roleOpts.map((m) => (
+                            <option key={m} value={m}>
+                              {formatModelOptionLabel(m)}
+                            </option>
+                          ))}
+                        </select>
+
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <label
+                            className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-300"
+                            title="เมื่อติ๊ก หุ่นหลักตัวนี้จะอนุญาตเฉพาะโมเดล Local เท่านั้น"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={lockedLocal}
+                              onChange={(e) =>
+                                void handleCoreRoleLocalOnlyToggle(
+                                  role.key,
+                                  e.target.checked
+                                )
+                              }
+                              className="h-3.5 w-3.5 accent-cyan-600"
+                            />
+                            <span>ล็อก Local-Only</span>
+                          </label>
+                          <div className="flex items-center gap-2 text-slate-400">
+                            {usesDirect && (
+                              <span
+                                className="rounded bg-amber-950/50 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                                title={DIRECT_API_CAPABILITY_BADGE}
+                              >
+                                Direct API
+                              </span>
+                            )}
+                            <span>
+                              {role.zeroMemory ? "ไม่เก็บความจำ" : "ความจำ ≤2KB"}
+                            </span>
+                          </div>
+                        </div>
+                        {roleMsg[role.key] && (
+                          <div
+                            className={`truncate text-[11px] font-medium ${
+                              roleMsg[role.key].startsWith("✓")
+                                ? "text-emerald-400"
+                                : "text-rose-400"
+                            }`}
+                          >
+                            {roleMsg[role.key]}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 2) Custom Department Bot Roster — clean unified table-list */}
+            <section
+              aria-label="รายชื่อบอทประจำแผนก"
+              className="overflow-hidden rounded-xl border border-slate-800 bg-[#0F1624]"
+            >
+              {/* Header + Department filter pills + Primary actions */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/60 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h3 className="text-sm font-bold text-slate-100">
+                    บอทประจำแผนก
+                  </h3>
+                  <span className="rounded-full bg-slate-800/90 px-2 py-0.5 text-xs font-medium text-slate-300">
+                    {bots.length} ตัว
+                  </span>
+                  {teamFilterOptions.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-1 pl-1">
+                      <button
+                        type="button"
+                        onClick={() => setBotTeamFilter("all")}
+                        className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+                          botTeamFilter === "all"
+                            ? "bg-cyan-600 text-white"
+                            : "bg-slate-900 text-slate-400 hover:text-slate-100"
+                        }`}
+                      >
+                        ทั้งหมด
+                      </button>
+                      {teamFilterOptions.map(([teamKey, label]) => (
+                        <button
+                          key={teamKey}
+                          type="button"
+                          onClick={() => setBotTeamFilter(teamKey)}
+                          className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+                            botTeamFilter === teamKey
+                              ? "bg-cyan-600 text-white"
+                              : "bg-slate-900 text-slate-400 hover:text-slate-100"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowImport((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      showImport
+                        ? "border-cyan-500/60 bg-cyan-950/70 text-cyan-200"
+                        : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600 hover:text-slate-100"
+                    }`}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    นำเข้า bot.md
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (showNewBot && editingSlug) {
+                        stopEditBot();
+                      } else {
+                        setEditingSlug(null);
+                        setShowNewBot((v) => !v);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-cyan-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    สร้างบอทใหม่
+                  </button>
+                </div>
+              </div>
+
+              {/* Collapsible Import bot.md drawer */}
+              {showImport && (
+                <div className="space-y-2.5 border-b border-slate-800 bg-slate-900/70 px-4 py-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-100">
+                      นำเข้าบอทจากไฟล์ Markdown (bot.md)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowImport(false)}
+                      className="text-xs text-slate-400 hover:text-slate-100"
+                    >
+                      ปิด
+                    </button>
+                  </div>
+                  <textarea
+                    className="min-h-24 w-full resize-y rounded-lg border border-slate-700/80 bg-slate-950/80 p-3 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                    placeholder="วางเนื้อหา bot.md ที่นี่..."
+                    value={importMd}
+                    onChange={(e) => setImportMd(e.target.value)}
+                  />
+                  {importMsg && (
+                    <div
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                        importMsg.ok
+                          ? "border-emerald-500/40 bg-emerald-950/40 text-emerald-300"
+                          : "border-rose-500/40 bg-rose-950/40 text-rose-300"
+                      }`}
+                    >
+                      {importMsg.msg}
+                    </div>
+                  )}
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={importBusy || !importMd.trim()}
+                      onClick={() => void handleImportMarkdown()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-cyan-700 disabled:opacity-40"
+                    >
+                      {importBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="h-3.5 w-3.5" />
+                      )}
+                      นำเข้าบอท
+                    </button>
+                  </div>
                 </div>
               )}
-              <button
-                type="button"
-                disabled={importBusy || !importMd.trim()}
-                onClick={() => void handleImportMarkdown()}
-                className="inline-flex items-center gap-1 rounded-md border border-cyan-500/50 bg-cyan-950/50 px-2.5 py-1 text-[10px] font-bold text-cyan-200 hover:bg-cyan-900/50 disabled:opacity-40"
-              >
-                {importBusy ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Upload className="h-3 w-3" />
-                )}
-                Import Markdown
-              </button>
-            </div>
-          )}
-        </div>
-      </section>
-      </>
-      )}
+
+              {/* Collapsible Create / Edit Bot form */}
+              {showNewBot && (
+                <div className="space-y-3 border-b border-slate-800 bg-slate-900/70 px-4 py-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <h4 className="text-sm font-bold text-slate-100">
+                        {editingSlug
+                          ? `แก้ไขบอท — @${editingSlug}`
+                          : "สร้างบอทใหม่"}
+                      </h4>
+                      {editingSlug && (
+                        <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-400">
+                          ล็อก slug
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={stopEditBot}
+                      className="text-xs text-slate-400 hover:text-slate-100"
+                    >
+                      ปิดฟอร์ม
+                    </button>
+                  </div>
+
+                  {!editingSlug && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="text-xs font-medium text-slate-300">
+                        เริ่มจากแม่แบบ (Preset):
+                      </label>
+                      <select
+                        className="rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                        value=""
+                        onChange={(e) =>
+                          e.target.value && applyPreset(e.target.value)
+                        }
+                      >
+                        <option value="">— เลือกแม่แบบบอท —</option>
+                        {presets.map((p) => (
+                          <option key={p.slug} value={p.slug}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-300">
+                        ชื่อบอท
+                      </label>
+                      <input
+                        className="w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                        placeholder="เช่น นักกลยุทธ์การตลาด"
+                        value={form.name}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, name: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-300">
+                        รหัสบอท (slug)
+                      </label>
+                      <input
+                        className={`w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none ${
+                          editingSlug ? "opacity-60" : ""
+                        }`}
+                        placeholder="a-z0-9_-"
+                        value={form.slug}
+                        readOnly={editingSlug !== null}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, slug: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-300">
+                        โฟลเดอร์งานประจำตัว (ไม่บังคับ)
+                      </label>
+                      <input
+                        className="w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                        placeholder="เช่น D:\Pro-manage\office-ops"
+                        value={form.working_dir}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, working_dir: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-300">
+                        โมเดล AI
+                      </label>
+                      <div className="flex gap-1.5">
+                        <select
+                          className="w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                          value={form.model}
+                          onChange={(e) =>
+                            setForm((f) => ({ ...f, model: e.target.value }))
+                          }
+                        >
+                          <option value="">— เลือกโมเดล —</option>
+                          {modelOptions.map((m) => (
+                            <option key={m} value={m}>
+                              {formatModelOptionLabel(m)}
+                            </option>
+                          ))}
+                          <option value="__custom__">กำหนดเอง…</option>
+                        </select>
+                        {form.model === "__custom__" && (
+                          <input
+                            className="w-44 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                            placeholder="model id"
+                            value={form.customModel}
+                            onChange={(e) =>
+                              setForm((f) => ({
+                                ...f,
+                                customModel: e.target.value,
+                              }))
+                            }
+                          />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {effectiveModel && (
+                    <div
+                      className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                        isTrustedLocalModel(effectiveModel)
+                          ? "border-violet-500/40 bg-violet-950/35 text-violet-200"
+                          : "border-amber-500/40 bg-amber-950/35 text-amber-200"
+                      }`}
+                    >
+                      {isTrustedLocalModel(effectiveModel)
+                        ? isBuiltinLocalModel(effectiveModel)
+                          ? `🔒 โมเดล Local ภายในเครื่อง (${effectiveModel}) — ทำงานในบอทและโปรเจกต์ที่ล็อก Local-Only ได้`
+                          : `🔒 โมเดลนี้อนุญาตทำงาน Local ได้ (${effectiveModel}) — ใช้กับบอทและโปรเจกต์ที่ล็อก Local-Only ได้`
+                        : `☁️ โมเดล Cloud (${effectiveModel}) — ใช้ในบอท/โปรเจกต์ที่ล็อก Local-Only ไม่ได้`}
+                    </div>
+                  )}
+                  {effectiveModel && !isModelProviderConnected(effectiveModel) && (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
+                      ⚠️ Provider ของโมเดล <code>{effectiveModel}</code> ยังไม่ได้ผูก API Key — ตั้งค่าได้ที่แท็บ <strong>🔌 AI Models &amp; API</strong>
+                    </div>
+                  )}
+                  {effectiveModel && isDirectApiModel(effectiveModel) && (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-950/40 px-3 py-2 text-xs font-medium text-amber-200">
+                      {DIRECT_API_CAPABILITY_BADGE}
+                    </div>
+                  )}
+                  {duplicateNewSlug && (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
+                      ⚠️ มีบอท <code>@{form.slug.trim()}</code> อยู่ในระบบแล้ว — กดปุ่มแก้ไขบนแถวบอทเดิม หรือตั้ง slug ใหม่
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-300">
+                      คำอธิบายหน้าที่สั้นๆ
+                    </label>
+                    <input
+                      className="w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                      placeholder="สรุปหน้าที่สั้นๆ ที่แสดงบนรายชื่อบอท"
+                      value={form.description}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, description: e.target.value }))
+                      }
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <select
+                      aria-label="เลือกทีม/แผนกของบอท"
+                      className="rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                      value={form.team}
+                      onChange={(e) => {
+                        const t = e.target.value;
+                        if (t === "__custom__") {
+                          setForm((f) => ({ ...f, team: "__custom__" }));
+                          return;
+                        }
+                        const d = getDepartmentTheme(t);
+                        const bp = DEPARTMENT_BLUEPRINTS.find((b) => b.id === t);
+                        setForm((f) => ({
+                          ...f,
+                          team: t,
+                          hat: d.hat,
+                          color: d.color,
+                          ...(bp ? { local_only: bp.localOnlyDefault } : {}),
+                        }));
+                      }}
+                    >
+                      <option value="office">💚 Executive &amp; Office</option>
+                      <option value="marketing">🩷 Marketing &amp; Creative</option>
+                      <option value="engineering">🧡 Engineering &amp; QA</option>
+                      <option value="command">🩵 Command &amp; Strategy</option>
+                      {DEPARTMENT_BLUEPRINTS.map((bp) => (
+                        <option key={bp.id} value={bp.id}>
+                          {bp.badge}
+                        </option>
+                      ))}
+                      <option value="__custom__">🏢 แผนกใหม่…</option>
+                    </select>
+                    {form.team === "__custom__" && (
+                      <input
+                        className="w-40 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                        placeholder="custom-dept"
+                        value={form.customTeam}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, customTeam: e.target.value }))
+                        }
+                      />
+                    )}
+                    <input
+                      className="w-44 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                      placeholder="ชื่อแผนก (ไม่บังคับ)"
+                      value={form.teamLabel}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, teamLabel: e.target.value }))
+                      }
+                    />
+                    <select
+                      aria-label="เลือกหมวกตัวละคร 3D"
+                      className="rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                      value={form.hat}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          hat: e.target.value as RosterHatStyle,
+                        }))
+                      }
+                    >
+                      <option value="headset">headset</option>
+                      <option value="beret">beret</option>
+                      <option value="hardhat">hardhat</option>
+                      <option value="glasses">glasses</option>
+                      <option value="crown">crown</option>
+                      <option value="antenna">antenna</option>
+                    </select>
+                    <span className="inline-flex items-center gap-1.5">
+                      <input
+                        type="color"
+                        aria-label="สีตัวละคร 3D ของบอท"
+                        value={
+                          /^#[0-9a-fA-F]{6}$/.test(form.color)
+                            ? form.color
+                            : "#34d399"
+                        }
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, color: e.target.value }))
+                        }
+                        className="h-7 w-7 cursor-pointer rounded border border-slate-700 bg-slate-950 p-0"
+                      />
+                      <input
+                        className="w-24 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2 py-1.5 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                        placeholder="#34d399"
+                        value={form.color}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, color: e.target.value }))
+                        }
+                      />
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={form.local_only}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setForm((f) => {
+                            if (!checked) return { ...f, local_only: false };
+                            const current =
+                              f.model === "__custom__"
+                                ? f.customModel.trim()
+                                : f.model;
+                            return {
+                              ...f,
+                              local_only: true,
+                              ...(current && !isTrustedLocalModel(current)
+                                ? { model: DEFAULT_LOCAL_MODEL, customModel: "" }
+                                : {}),
+                            };
+                          });
+                        }}
+                        className="h-3.5 w-3.5 accent-cyan-600"
+                      />
+                      ล็อก Local-Only (ห้ามใช้ Cloud)
+                    </label>
+                    <select
+                      className="rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                      value={form.memory_policy}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, memory_policy: e.target.value }))
+                      }
+                      title="นโยบายความจำของบอท"
+                    >
+                      <option value="persistent">
+                        🧠 มีความจำบทเรียน ≤ 2 KB (สายลงมือทำ)
+                      </option>
+                      <option value="capped">
+                        🧠 มีความจำบทเรียน ≤ 2 KB (จำกัดขนาด)
+                      </option>
+                      <option value="zero_memory">
+                        🧼 ไม่เก็บความจำสะสม (สายตรวจสอบ/กันอคติ)
+                      </option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <span className="text-xs font-medium text-slate-300">
+                      ทักษะ (Skills)
+                    </span>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {availableSkills.map((s) => {
+                        const label = skillLabel(s);
+                        return (
+                          <label
+                            key={label}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-300"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={form.skills.includes(label)}
+                              onChange={(e) =>
+                                setForm((f) => ({
+                                  ...f,
+                                  skills: e.target.checked
+                                    ? [...f.skills, label]
+                                    : f.skills.filter((x) => x !== label),
+                                }))
+                              }
+                              className="h-3.5 w-3.5 accent-cyan-600"
+                            />
+                            {label}
+                          </label>
+                        );
+                      })}
+                      {form.skills
+                        .filter(
+                          (sk) =>
+                            !availableSkills.some((s) => skillLabel(s) === sk)
+                        )
+                        .map((sk) => (
+                          <span
+                            key={sk}
+                            className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-950/40 px-2 py-1 text-xs text-violet-300"
+                          >
+                            ★ {sk}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setForm((f) => ({
+                                  ...f,
+                                  skills: f.skills.filter((x) => x !== sk),
+                                }))
+                              }
+                              className="font-bold text-violet-400 hover:text-rose-300"
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                    </div>
+                    <div className="mt-2 flex items-center gap-2">
+                      <input
+                        className="w-56 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                        placeholder="+ เพิ่มชื่อ skill slug"
+                        value={skillInput}
+                        onChange={(e) => setSkillInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            addSkillSlug();
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={!skillInput.trim()}
+                        onClick={addSkillSlug}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600 disabled:opacity-40"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        เพิ่ม
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-300">
+                      บทบาทและคำสั่งประจำตัว (Persona)
+                    </label>
+                    <textarea
+                      className="min-h-20 w-full resize-y rounded-lg border border-slate-700/80 bg-slate-950/80 p-3 text-xs leading-5 text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                      placeholder="อธิบายบทบาท หน้าที่ และข้อกำหนดของบอทตัวนี้..."
+                      value={form.persona}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, persona: e.target.value }))
+                      }
+                    />
+                  </div>
+
+                  {formMsg && (
+                    <div
+                      className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                        formMsg.ok
+                          ? "border-emerald-500/40 bg-emerald-950/40 text-emerald-300"
+                          : "border-rose-500/40 bg-rose-950/40 text-rose-300"
+                      }`}
+                    >
+                      {formMsg.msg}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={stopEditBot}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-slate-100"
+                    >
+                      ยกเลิก
+                    </button>
+                    <button
+                      type="button"
+                      disabled={formBusy || !form.slug.trim() || !effectiveModel}
+                      onClick={() => void handleSaveBot()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                    >
+                      {formBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      {editingSlug ? "บันทึกการแก้ไข" : "สร้างบอท"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Column headers (desktop) */}
+              {visibleBots.length > 0 && (
+                <div className="hidden grid-cols-12 items-center gap-4 border-b border-slate-800/80 bg-slate-950/30 px-4 py-2 text-[11px] font-semibold text-slate-400 md:grid">
+                  <div className="col-span-5">บอท &amp; หน้าที่</div>
+                  <div className="col-span-3">ทักษะ (Skills)</div>
+                  <div className="col-span-4 text-right">โมเดล AI &amp; จัดการ</div>
+                </div>
+              )}
+
+              {visibleBots.length === 0 && !showNewBot && (
+                <div className="px-4 py-8 text-center text-xs text-slate-400">
+                  ยังไม่มีบอทในหมวดนี้ — กด “สร้างบอทใหม่” ด้านบนเพื่อเพิ่มบอทได้เลย
+                </div>
+              )}
+
+              {/* Clean rows with dividers */}
+              <div className="divide-y divide-slate-800/80">
+                {visibleBots.map((bot) => {
+                  const meta = resolveRosterTeamMeta({
+                    slug: bot.slug,
+                    team: bot.team,
+                    color: bot.color,
+                    hat: bot.hat,
+                    skills: Array.isArray(bot.skills)
+                      ? (bot.skills as string[])
+                      : undefined,
+                  });
+                  const teamDisplay = getDepartmentTheme(meta.team);
+                  const teamLabelOverride =
+                    typeof bot.team_label === "string" && bot.team_label.trim()
+                      ? bot.team_label.trim()
+                      : "";
+                  const teamPillText = teamLabelOverride || teamDisplay.label;
+                  const botLocalOnly =
+                    bot.local_only === true || bot.localOnly === true;
+                  const isZeroMemory = bot.memory_policy === "zero_memory";
+                  const exclusiveSet = new Set(
+                    Array.isArray(bot.exclusive_skills)
+                      ? (bot.exclusive_skills as unknown[]).map(skillLabel)
+                      : []
+                  );
+                  const botSkills = Array.isArray(bot.skills)
+                    ? (bot.skills as unknown[])
+                        .map(skillLabel)
+                        .filter((s) => s.length > 0)
+                    : [];
+                  const roleKey = `bot:${bot.slug}`;
+                  const currentBotModel =
+                    roleModels[roleKey] ??
+                    (typeof bot.model === "string" && bot.model
+                      ? bot.model
+                      : DEFAULT_LOCAL_MODEL);
+                  const baseInlineOptions = botLocalOnly
+                    ? sortedModels.filter((m) => isTrustedLocalModel(m))
+                    : sortedModels;
+                  const isLocalModel = isTrustedLocalModel(currentBotModel);
+                  const misconfiguredLocalOnly = botLocalOnly && !isLocalModel;
+                  const inlineOptions =
+                    currentBotModel &&
+                    !baseInlineOptions.includes(currentBotModel)
+                      ? [currentBotModel, ...baseInlineOptions]
+                      : baseInlineOptions;
+                  const usesDirectApi = isDirectApiModel(currentBotModel);
+
+                  return (
+                    <div
+                      key={bot.slug}
+                      className="grid grid-cols-1 items-center gap-3 px-4 py-3.5 transition-colors hover:bg-slate-900/40 md:grid-cols-12 md:gap-4"
+                    >
+                      {/* Col 1: Identity, Team, Description, quiet metadata */}
+                      <div className="min-w-0 md:col-span-5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: meta.color }}
+                          />
+                          <span className="truncate text-sm font-bold text-slate-100">
+                            {bot.name || bot.slug}
+                          </span>
+                          <span
+                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${teamDisplay.pillCls}`}
+                          >
+                            {teamPillText}
+                          </span>
+                        </div>
+
+                        {typeof bot.description === "string" &&
+                          bot.description && (
+                            <p className="mt-1 line-clamp-1 pl-4.5 text-xs text-slate-400">
+                              {bot.description}
+                            </p>
+                          )}
+
+                        <div className="mt-1 flex flex-wrap items-center gap-2 pl-4.5 text-[11px] text-slate-500">
+                          <span className="font-mono">@{bot.slug}</span>
+                          <span>·</span>
+                          <span>
+                            {isZeroMemory ? "ไม่เก็บความจำ" : "ความจำ ≤2KB"}
+                          </span>
+                          {botLocalOnly && (
+                            <>
+                              <span>·</span>
+                              <span className="inline-flex items-center gap-1 font-medium text-violet-300">
+                                <Lock className="h-2.5 w-2.5" />
+                                ล็อก Local-Only
+                              </span>
+                            </>
+                          )}
+                          {usesDirectApi && (
+                            <>
+                              <span>·</span>
+                              <span
+                                className="font-medium text-amber-300"
+                                title={DIRECT_API_CAPABILITY_BADGE}
+                              >
+                                Direct API
+                              </span>
+                            </>
+                          )}
+                          {misconfiguredLocalOnly && (
+                            <span className="font-semibold text-rose-400">
+                              ⚠️ โมเดลไม่อยู่ในกลุ่ม Local
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Col 2: Clean skills tags */}
+                      <div className="flex flex-wrap items-center gap-1 md:col-span-3">
+                        {botSkills.length === 0 ? (
+                          <span className="text-xs text-slate-500">—</span>
+                        ) : (
+                          botSkills.map((sk) => (
+                            <span
+                              key={sk}
+                              className={`rounded-md px-2 py-0.5 font-mono text-[10px] ${
+                                exclusiveSet.has(sk)
+                                  ? "border border-violet-500/40 bg-violet-950/40 text-violet-300"
+                                  : "bg-slate-800/80 text-slate-300"
+                              }`}
+                              title={
+                                exclusiveSet.has(sk)
+                                  ? `ทักษะเฉพาะบอท: ${bot.slug}/skills/${sk}/SKILL.md`
+                                  : sk
+                              }
+                            >
+                              {exclusiveSet.has(sk) ? "★ " : ""}
+                              {sk}
+                            </span>
+                          ))
+                        )}
+                      </div>
+
+                      {/* Col 3: Model selector + clear Local/Cloud pill + Edit/Delete */}
+                      <div className="flex flex-wrap items-center justify-start gap-2 md:col-span-4 md:justify-end">
+                        <span
+                          title={
+                            botLocalOnly
+                              ? "บอทนี้ล็อก Local-Only — ใช้เฉพาะโมเดล Local"
+                              : isLocalModel
+                                ? "กำลังใช้โมเดล Local ภายในเครื่อง"
+                                : "กำลังใช้โมเดล Cloud (ระบบจะบล็อกอัตโนมัติในโปรเจกต์ Local-Only)"
+                          }
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                            botLocalOnly
+                              ? "border border-violet-500/40 bg-violet-950/60 text-violet-300"
+                              : isLocalModel
+                                ? "border border-emerald-500/40 bg-emerald-950/50 text-emerald-300"
+                                : "border border-amber-500/50 bg-amber-950/60 text-amber-300"
+                          }`}
+                        >
+                          {botLocalOnly && <Lock className="h-2.5 w-2.5" />}
+                          {botLocalOnly
+                            ? "Local-Only"
+                            : isLocalModel
+                              ? "Local"
+                              : "Cloud"}
+                        </span>
+
+                        <select
+                          aria-label={`Model ของ ${bot.slug}`}
+                          title={
+                            botLocalOnly
+                              ? "บอทนี้ล็อก Local-Only จึงแสดงเฉพาะโมเดล Local — หากต้องการใช้ Cloud ให้กดแก้ไขเพื่อปลดล็อกก่อน"
+                              : `เลือกโมเดลของ @${bot.slug}`
+                          }
+                          className="min-w-0 flex-1 rounded-lg border border-slate-700/80 bg-slate-950/80 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none md:max-w-[230px]"
+                          value={
+                            roleModels[roleKey] ??
+                            (typeof bot.model === "string" && bot.model
+                              ? bot.model
+                              : inlineOptions[0] ?? "")
+                          }
+                          onChange={(e) =>
+                            void handleRoleSwitch(roleKey, e.target.value)
+                          }
+                        >
+                          {inlineOptions.map((m) => (
+                            <option key={m} value={m}>
+                              {formatModelOptionLabel(m)}
+                            </option>
+                          ))}
+                        </select>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => startEditBot(bot)}
+                            className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:border-cyan-500/60 hover:text-cyan-200"
+                            title={`แก้ไข ${bot.name || bot.slug}`}
+                            aria-label={`แก้ไข ${bot.slug}`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteBot(bot.slug)}
+                            className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:border-rose-500/60 hover:text-rose-300"
+                            title={`ลบ ${bot.name || bot.slug}`}
+                            aria-label={`ลบ ${bot.slug}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        {roleMsg[roleKey] && (
+                          <div
+                            className={`w-full text-right text-[11px] font-medium ${
+                              roleMsg[roleKey].startsWith("✓")
+                                ? "text-emerald-400"
+                                : "text-rose-400"
+                            }`}
+                          >
+                            {roleMsg[roleKey]}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        );
+      })()}
 
       {/* Phase I: 3-Tier Project Policy & Local-Only Studio */}
       {showSection("projects") && <ProjectsStudioPanel />}
 
-      {/* Department Architect — Phase E: plan a new department before building bots */}
+      {/* Department Architect — Redesigned 2-column blueprint studio */}
       {showSection("architect") && (
-      <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
-        <h3 className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-300">
-          Department Architect
-        </h3>
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="เลือกแผนกใหม่"
-              className={INPUT_CLS}
-              style={{ width: "auto" }}
-              value={deptArchitect.dept}
-              onChange={(e) =>
-                setDeptArchitect((d) => ({ ...d, dept: e.target.value }))
-              }
-            >
-              <option value="">— เลือกแผนก —</option>
-              {DEPARTMENT_BLUEPRINTS.map((bp) => (
-                <option key={bp.id} value={bp.id}>
-                  {bp.badge} — {bp.thaiName}
-                </option>
-              ))}
-              <option value="__custom__">🏢 Custom department…</option>
-            </select>
-            {deptArchitect.dept === "__custom__" && (
-              <input
-                className={INPUT_CLS}
-                style={{ width: "auto" }}
-                placeholder="custom-dept (a-z0-9_-)"
-                value={deptArchitect.customDept}
-                onChange={(e) =>
-                  setDeptArchitect((d) => ({ ...d, customDept: e.target.value }))
-                }
-              />
-            )}
+        <section
+          aria-label="ออกแบบแผนกใหม่"
+          className="overflow-hidden rounded-xl border border-slate-800 bg-[#0F1624]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/60 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h3 className="text-sm font-bold text-slate-100">
+                ออกแบบแผนกใหม่
+              </h3>
+              <span className="rounded-full bg-slate-800/90 px-2 py-0.5 text-xs font-medium text-slate-300">
+                {DEPARTMENT_BLUEPRINTS.length} แผนกแม่แบบ
+              </span>
+              <span className="hidden text-xs text-slate-400 md:inline">
+                เลือกแผนกเพื่อดูโครงสร้างบอท ทักษะที่แนะนำ และส่งโจทย์ปรึกษาทีมกลยุทธ์ก่อนสร้างจริง
+              </span>
+            </div>
           </div>
-          {selectedBlueprint && (
-            <div className="rounded-md border border-slate-800 bg-slate-950/60 px-2 py-1.5 text-[10px] leading-relaxed text-slate-400">
-              <div className="font-bold text-slate-200">
-                {selectedBlueprint.thaiName}
+
+          <div className="grid grid-cols-1 md:grid-cols-12">
+            {/* Left rail: clickable department blueprints */}
+            <aside className="flex flex-col border-b border-slate-800 bg-slate-950/40 p-3 md:col-span-4 md:border-r md:border-b-0">
+              <div className="mb-2 text-xs font-semibold text-slate-400">
+                เลือกแผนกแม่แบบ
               </div>
-              <p className="mt-0.5">{selectedBlueprint.whyImportant}</p>
-              <ul className="mt-1 list-disc pl-4">
-                {selectedBlueprint.keyStrengths.map((s, i) => (
-                  <li key={i}>{s}</li>
-                ))}
-              </ul>
-              <div className="mt-1 font-mono text-[9px] text-slate-500">
-                ↪ {selectedBlueprint.handoffFlow}
-              </div>
-              {/* ตำแหน่ง bot.md แนะนำ — คลิกเพื่อกรอกฟอร์ม New Bot */}
-              <div className="mt-1.5">
-                <div className="text-[9px] font-semibold text-slate-500">
-                  ตำแหน่ง <span className="font-mono">bot.md</span> แนะนำ
-                  (คลิกเพื่อกรอกฟอร์ม)
-                </div>
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {selectedBlueprint.recommendedBots.map((rb) => (
+              <div className="space-y-1">
+                {DEPARTMENT_BLUEPRINTS.map((bp) => {
+                  const active = deptArchitect.dept === bp.id;
+                  return (
                     <button
-                      key={rb.slug}
+                      key={bp.id}
                       type="button"
-                      title={`${rb.description} — slug: ${rb.slug} (คลิกเพื่อกรอกฟอร์ม New Bot)`}
-                      onClick={() => handleBotChipPrefill(rb)}
-                      className="rounded border border-violet-500/40 bg-violet-950/50 px-1.5 py-0.5 font-mono text-[9px] text-violet-300 hover:bg-violet-900/50"
+                      onClick={() =>
+                        setDeptArchitect((d) => ({ ...d, dept: bp.id }))
+                      }
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                        active
+                          ? "border-cyan-500/60 bg-cyan-950/60 text-cyan-100"
+                          : "border-transparent bg-transparent text-slate-200 hover:border-slate-700/70 hover:bg-slate-900/60"
+                      }`}
                     >
-                      {rb.name}
+                      <div className="min-w-0">
+                        <div className="truncate text-[13px] font-semibold">
+                          {bp.thaiName}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                          {bp.badge} · {bp.recommendedBots.length} บอทแนะนำ
+                        </div>
+                      </div>
+                      {bp.localOnlyDefault && (
+                        <span className="shrink-0 rounded-full border border-violet-500/40 bg-violet-950/50 px-2 py-0.5 text-[10px] font-semibold text-violet-300">
+                          Local
+                        </span>
+                      )}
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDeptArchitect((d) => ({ ...d, dept: "__custom__" }))
+                  }
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2.5 text-left text-xs font-medium transition-colors ${
+                    deptArchitect.dept === "__custom__"
+                      ? "border-cyan-500/60 bg-cyan-950/50 text-cyan-200"
+                      : "border-slate-700/80 text-slate-400 hover:border-slate-600 hover:text-slate-200"
+                  }`}
+                >
+                  <span>+ ออกแบบแผนกกำหนดเอง</span>
+                </button>
               </div>
-              {/* สกิล SKILL.md แนะนำ */}
-              <div className="mt-1.5">
-                <div className="text-[9px] font-semibold text-slate-500">
-                  สกิล <span className="font-mono">SKILL.md</span> แนะนำ
+            </aside>
+
+            {/* Right pane: blueprint details + goal + consult actions */}
+            <div className="flex flex-col gap-4 p-4 md:col-span-8">
+              {deptArchitect.dept === "__custom__" && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    ชื่อรหัสแผนกใหม่ (ภาษาอังกฤษ a-z0-9_-)
+                  </label>
+                  <input
+                    className="w-full max-w-sm rounded-lg border border-slate-700/80 bg-slate-950/80 px-3 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                    placeholder="เช่น logistics, customer-success"
+                    value={deptArchitect.customDept}
+                    onChange={(e) =>
+                      setDeptArchitect((d) => ({
+                        ...d,
+                        customDept: e.target.value,
+                      }))
+                    }
+                  />
                 </div>
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {selectedBlueprint.recommendedSkills.map((sk) => (
-                    <span
-                      key={sk.slug}
-                      title={sk.summary}
-                      className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] text-slate-400"
-                    >
-                      {sk.slug}
-                    </span>
-                  ))}
+              )}
+
+              {selectedBlueprint ? (
+                <div className="space-y-4">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-base font-bold text-slate-100">
+                        {selectedBlueprint.thaiName}
+                      </h4>
+                      <span className="rounded-full bg-slate-800/90 px-2.5 py-0.5 text-xs font-medium text-slate-300">
+                        {selectedBlueprint.badge}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-5 text-slate-300">
+                      {selectedBlueprint.whyImportant}
+                    </p>
+                    <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-slate-400">
+                      {selectedBlueprint.keyStrengths.map((s, i) => (
+                        <li key={i}>{s}</li>
+                      ))}
+                    </ul>
+                    <div className="mt-2.5 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 font-mono text-[11px] text-slate-300">
+                      กระแสส่งต่องาน: {selectedBlueprint.handoffFlow}
+                    </div>
+                  </div>
+
+                  {/* Recommended bots — click to prefill New Bot */}
+                  <div>
+                    <div className="mb-1.5 text-xs font-semibold text-slate-200">
+                      ตำแหน่งบอทแนะนำ (คลิกเพื่อเปิดฟอร์มสร้างบอททันที)
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {selectedBlueprint.recommendedBots.map((rb) => (
+                        <button
+                          key={rb.slug}
+                          type="button"
+                          onClick={() => handleBotChipPrefill(rb)}
+                          className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 text-left transition-colors hover:border-cyan-500/60 hover:bg-cyan-950/40"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-100">
+                              {rb.name}
+                            </span>
+                            <span className="font-mono text-[10px] text-cyan-400">
+                              + สร้างบอท
+                            </span>
+                          </div>
+                          <p className="mt-1 line-clamp-2 text-[11px] text-slate-400">
+                            {rb.description}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Recommended skills */}
+                  <div>
+                    <div className="mb-1.5 text-xs font-semibold text-slate-200">
+                      ทักษะ (Skills) ที่แนะนำสำหรับแผนกนี้
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedBlueprint.recommendedSkills.map((sk) => (
+                        <span
+                          key={sk.slug}
+                          title={sk.summary}
+                          className="rounded-md border border-slate-700/80 bg-slate-900 px-2.5 py-1 font-mono text-[11px] text-slate-300"
+                        >
+                          {sk.slug}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : deptArchitect.dept !== "__custom__" ? (
+                <div className="rounded-lg border border-dashed border-slate-700/80 bg-slate-950/40 px-4 py-8 text-center">
+                  <p className="text-sm font-medium text-slate-200">
+                    เลือกแผนกแม่แบบด้านซ้ายเพื่อดูโครงสร้างบอทและทักษะแนะนำ
+                  </p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    หรือกด “+ ออกแบบแผนกกำหนดเอง” เพื่อระบุเป้าหมายธุรกิจแล้วส่งปรึกษาทีมกลยุทธ์
+                  </p>
+                </div>
+              ) : null}
+
+              {/* Business goal + Consult CTA bar */}
+              <div className="space-y-2.5 border-t border-slate-800/80 pt-3">
+                <label className="block text-xs font-semibold text-slate-200">
+                  เป้าหมายธุรกิจของแผนกนี้ (ใช้แนบไปในโจทย์ปรึกษา)
+                </label>
+                <textarea
+                  className="min-h-20 w-full resize-y rounded-lg border border-slate-700/80 bg-slate-950/80 p-3 text-xs leading-5 text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                  placeholder="เช่น ลดเวลาทำใบเสนอราคาและคำนวณต้นทุนจาก 2 วัน เหลือ 15 นาที พร้อมคัดกรองกำไรขั้นต่ำอัตโนมัติ..."
+                  value={deptArchitect.goal}
+                  onChange={(e) =>
+                    setDeptArchitect((d) => ({ ...d, goal: e.target.value }))
+                  }
+                />
+                {deptArchitectMsg && (
+                  <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-2 text-xs font-medium text-emerald-300">
+                    {deptArchitectMsg}
+                  </div>
+                )}
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    title="คัดลอกโจทย์ 5 ข้อของแผนกนี้ ไปวางถาม Anti Chief ในแชตอื่นได้"
+                    onClick={() => void handleCopyDeptConsult()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600"
+                  >
+                    {copyMsg ? "คัดลอกโจทย์แล้ว" : "คัดลอกโจทย์ถาม Anti Chief"}
+                  </button>
+                  <button
+                    type="button"
+                    title="ปรึกษา AIVA Chief"
+                    onClick={() => handleDeptConsult("chief")}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-cyan-950/60 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-900/60"
+                  >
+                    ปรึกษา AIVA Chief
+                  </button>
+                  <button
+                    type="button"
+                    title="ปรึกษา AIVA Critic (2nd Opinion — @critic)"
+                    onClick={() => handleDeptConsult("critic")}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-700"
+                  >
+                    ปรึกษา AIVA Critic
+                  </button>
                 </div>
               </div>
             </div>
-          )}
-          <textarea
-            className={`${INPUT_CLS} min-h-14 resize-y`}
-            placeholder="เป้าหมายธุรกิจ (เช่น ลดเวลา 3-Way Match จาก 3 วัน เหลือ 1 วัน)…"
-            value={deptArchitect.goal}
-            onChange={(e) =>
-              setDeptArchitect((d) => ({ ...d, goal: e.target.value }))
-            }
-          />
-          {deptArchitectMsg && (
-            <div className="rounded border border-emerald-500/40 bg-emerald-950/40 px-2 py-1 text-[10px] font-semibold text-emerald-300">
-              {deptArchitectMsg}
-            </div>
-          )}
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              title="คัดลอกโจทย์ 5 ข้อของแผนกนี้ ไปวางถาม AIVA Chief (Anti Chief) ในแชตอื่นได้"
-              onClick={() => void handleCopyDeptConsult()}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-600 bg-slate-900 px-2.5 py-1 text-[10px] font-bold text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200"
-            >
-              {copyMsg
-                ? "✓ คัดลอกโจทย์แล้ว"
-                : "📋 คัดลอกโจทย์ถาม Anti Chief"}
-            </button>
-            <button
-              type="button"
-              title="ปรึกษา AIVA Chief (Monitor-Only — ไม่เป็นเป้าหมาย Dispatch โดยตรง)"
-              onClick={() => handleDeptConsult("chief")}
-              className="inline-flex items-center gap-1 rounded-md border border-cyan-500/50 bg-cyan-950/50 px-2.5 py-1 text-[10px] font-bold text-cyan-200 hover:bg-cyan-900/50"
-            >
-              ปรึกษา AIVA Chief
-            </button>
-            <button
-              type="button"
-              title="ปรึกษา AIVA Critic (2nd Opinion — @critic dispatch)"
-              onClick={() => handleDeptConsult("critic")}
-              className="inline-flex items-center gap-1 rounded-md border border-violet-500/50 bg-violet-950/50 px-2.5 py-1 text-[10px] font-bold text-violet-200 hover:bg-violet-900/50"
-            >
-              ปรึกษา AIVA Critic
-            </button>
           </div>
-        </div>
-      </section>
+        </section>
       )}
 
-      {/* Phase I: Capped memory editor (Core Role Model Switcher moved into 🤖 จัดการบอท) */}
-      {showSection("memory") && (
-      <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
-        <div className="mb-1.5 flex items-center justify-between">
-          <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
-            Capped Memory Editor
-          </h3>
-          <span
-            className={`font-mono text-[10px] ${
-              memBytes > MEMORY_CAP_BYTES
-                ? "font-bold text-rose-400"
-                : memBytes > MEMORY_CAP_BYTES * 0.9
-                  ? "text-amber-400"
-                  : "text-slate-500"
-            }`}
-          >
-            {memBytes} / {MEMORY_CAP_BYTES} B
-            {memBytes > MEMORY_CAP_BYTES ? " — over cap!" : ""}
-          </span>
-        </div>
-        <div className="mb-1.5 flex gap-1.5">
-          <select
-            className={INPUT_CLS}
-            style={{ width: "auto" }}
-            value={memScope}
-            onChange={(e) =>
-              setMemScope(e.target.value === "bot" ? "bot" : "project")
-            }
-          >
-            <option value="project">project</option>
-            <option value="bot">bot</option>
-          </select>
-          <input
-            className={INPUT_CLS}
-            placeholder={memScope === "bot" ? "bot slug" : "project name"}
-            value={memSlug}
-            onChange={(e) => setMemSlug(e.target.value)}
-          />
-          <button
-            type="button"
-            className={BTN_CLS}
-            disabled={memBusy}
-            onClick={() => void handleMemLoad()}
-          >
-            {memBusy ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            ) : (
-              <RefreshCw className="h-3 w-3" />
-            )}
-            Load
-          </button>
-        </div>
-        {memZeroMemoryBlocked && (
-          <div className="mb-1.5 rounded border border-slate-600 bg-slate-800/80 px-2 py-1 text-[10px] font-semibold text-slate-300">
-            🧼 บอทนี้เป็น Strict Zero-Memory (ผู้ตรวจสอบ/กันอคติ) — ระบบจะไม่บันทึกไฟล์ความจำให้
-          </div>
-        )}
-        <textarea
-          className={`${INPUT_CLS} min-h-24 resize-y font-mono`}
-          value={memContent}
-          onChange={(e) => setMemContent(e.target.value)}
-          placeholder="Memory content (<= 2 KB)…"
-        />
-        {memMsg && (
-          <div
-            className={`mt-1.5 rounded border px-2 py-1 text-[10px] font-semibold ${
-              memMsg.ok
-                ? "border-emerald-500/40 bg-emerald-950/40 text-emerald-300"
-                : "border-rose-500/40 bg-rose-950/40 text-rose-300"
-            }`}
-          >
-            {memMsg.msg}
-          </div>
-        )}
-        <div className="mt-1.5 flex justify-end gap-2">
-          <button
-            type="button"
-            className={BTN_CLS}
-            disabled={memBusy || memZeroMemoryBlocked}
-            onClick={() => void handleMemClear()}
-          >
-            <Trash2 className="h-3 w-3" />
-            Clear
-          </button>
-          <button
-            type="button"
-            disabled={
-              memBusy || memBytes > MEMORY_CAP_BYTES || memZeroMemoryBlocked
-            }
-            onClick={() => void handleMemSave()}
-            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/50 bg-emerald-950/50 px-2.5 py-1 text-[10px] font-bold text-emerald-300 hover:bg-emerald-900/50 disabled:opacity-40"
-          >
-            {memBusy ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            ) : (
-              <Save className="h-3 w-3" />
-            )}
-            Save
-          </button>
-        </div>
-      </section>
-      )}
+      {/* Phase I / Redesigned Memory Studio: clickable bot & project picker */}
+      {showSection("memory") && <MemoryStudioPanel bots={bots} />}
 
       {/* Phase H: AI Models & API Providers Studio */}
       {showSection("providers") && (
         <ProvidersStudioPanel onProvidersChanged={() => void loadAll(true)} />
       )}
 
-      {/* Phase F: Routines — Paused-by-Default scheduler */}
-      {showSection("routines") && (
-        <section className="rounded-lg border border-slate-800 bg-slate-900/60 p-2">
-          <RoutinesPanel />
-        </section>
-      )}
+      {/* Phase F / Redesigned Routines — Paused-by-Default scheduler */}
+      {showSection("routines") && <RoutinesPanel />}
     </div>
   );
 }

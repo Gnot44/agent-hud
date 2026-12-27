@@ -60,6 +60,7 @@ interface ChibiRig {
   leftArm: THREE.Group;
   rightArm: THREE.Group;
   coatMat: THREE.MeshStandardMaterial;
+  baseCoatColor: THREE.Color;
   faceTex: THREE.CanvasTexture;
   faceCtx: CanvasRenderingContext2D;
   faceExpr: BotExpression;
@@ -75,6 +76,7 @@ interface ChibiRig {
   statusPillTex?: THREE.CanvasTexture;
   lastPillKind: PillKind;
   targetPos: THREE.Vector3;
+  targetYaw: number;
   working: boolean;
   walkPhase: number;
   idlePhase: number;
@@ -142,26 +144,43 @@ const RUG_DEFS: RugDef[] = [
   },
 ];
 
-// ── Deterministic non-overlapping roster slots per team ─────────────────────
-const TEAM_SLOTS: Record<
-  RosterTeamId,
-  { standby: Array<[number, number]>; working: (slotIdx: number) => [number, number] }
-> = {
+// ── Deterministic non-overlapping roster slots & facing yaw per team ─────────
+interface TeamSlotLayout {
+  standby: Array<[number, number]>;
+  standbyYaw: number;
+  working: (slotIdx: number) => [number, number, number];
+}
+
+const TEAM_SLOTS: Record<RosterTeamId, TeamSlotLayout> = {
   office: {
-    standby: [[-7.4, 2.9], [-5.7, 3.1], [-9.1, 3.1], [-6.5, 4.2], [-8.4, 4.2]],
-    working: (i) => [-7.4 + (i % 2 === 0 ? -0.45 : 0.45), 2.15],
+    standby: [[-7.4, 3.15], [-5.7, 3.25], [-9.1, 3.25], [-6.5, 4.15], [-8.4, 4.15]],
+    standbyYaw: 0.08,
+    // Front-left by laptop/whiteboard or front-right by organizer/espresso (clear of desk z=0.92..1.98)
+    working: (i) =>
+      i % 2 === 0 ? [-8.42, 2.36, 0.46] : [-6.38, 2.36, -0.46],
   },
   marketing: {
-    standby: [[-7.1, -1.7], [-5.5, -1.3], [-8.8, -0.9], [-6.3, -0.6], [-9.8, -2.1]],
-    working: (i) => [-7.1 + (i % 2 === 0 ? -0.45 : 0.45), -2.45],
+    standby: [[-7.1, -1.45], [-5.45, -1.35], [-8.75, -1.25], [-6.25, -0.95], [-9.8, -2.1]],
+    standbyYaw: 0.1,
+    // Around the round Creative Table (-7.1, -3.25, r=0.78) facing 3/4 forward or straight +Z over table
+    working: (i) => {
+      const m = i % 3;
+      if (m === 0) return [-8.28, -2.85, 0.5];
+      if (m === 1) return [-5.92, -3.15, -0.5];
+      return [-7.1, -4.32, 0.0];
+    },
   },
   engineering: {
-    standby: [[5.2, 2.5], [7.0, 2.7], [8.8, 2.5], [10.0, 1.2], [5.0, 0.3]],
-    working: (i) => [7.4 + (i % 2 === 0 ? -0.55 : 0.55), -0.45],
+    standby: [[5.15, 2.55], [7.35, 2.65], [9.35, 2.45], [9.95, 1.15], [4.95, 0.65]],
+    standbyYaw: -0.1,
+    // Behind dual-monitor dev desk (7.4, -1.35) facing +Z over monitors toward camera
+    working: (i) => [7.0 + (i % 2) * 0.8, -2.4, 0.0],
   },
   command: {
-    standby: [[-2.5, 2.2], [2.5, 2.2], [0.0, 2.3], [-2.6, 0.9], [2.6, 0.9]],
-    working: (i) => [0.0 + (i % 2 === 0 ? -0.45 : 0.45), 1.25],
+    standby: [[-2.45, 1.85], [2.45, 1.85], [0.0, 1.95], [-2.55, 0.85], [2.55, 0.85]],
+    standbyYaw: 0.0,
+    // Behind Strategy Table facing +Z over the Holo-Core toward camera
+    working: (i) => [i % 2 === 0 ? -0.75 : 0.75, -1.15, 0.0],
   },
 };
 
@@ -203,8 +222,11 @@ interface CoreBotDef {
   hat: RosterHatStyle;
   prop: PropType;
   standby: [number, number];
+  standbyYaw: number;
   working: [number, number];
+  workingYaw: number;
   extra?: [number, number];
+  extraYaw?: number;
   hasPill: boolean;
 }
 
@@ -212,31 +234,39 @@ const CORE_BOT_DEFS: CoreBotDef[] = [
   {
     agent: "antigravity", name: "ANTIGRAVITY", subtitle: "PM CHIEF",
     color: "#38bdf8", hat: "crown", prop: "tablet",
-    standby: [-1.55, 1.55], working: [-1.10, 0.95], extra: [-1.75, 0.25],
+    standby: [-1.45, 1.75], standbyYaw: 0.16,
+    working: [-1.82, 0.2], workingYaw: 0.55,
+    extra: [-1.68, -0.42], extraYaw: 0.45,
     hasPill: false,
   },
   {
     agent: "aiva_chief", name: "AIVA CHIEF", subtitle: "OPENCODE PM",
     color: "#0ea5e9", hat: "crown", prop: "tablet",
-    standby: [1.55, 1.55], working: [0.95, 0.95], extra: [1.25, 0.95],
+    standby: [1.45, 1.75], standbyYaw: -0.16,
+    working: [1.82, 0.2], workingYaw: -0.55,
+    extra: [1.68, -0.42], extraYaw: -0.45,
     hasPill: true,
   },
   {
     agent: "aiva_critic", name: "AIVA CRITIC", subtitle: "2ND OPINION",
     color: "#a78bfa", hat: "glasses", prop: "slate",
-    standby: [-2.45, -0.55], working: [-2.15, 0.95], extra: [-1.55, -0.45],
+    standby: [-2.45, -1.15], standbyYaw: 0.22,
+    working: [-2.2, 0.85], workingYaw: 0.45,
+    extra: [0.0, -1.15], extraYaw: 0.0,
     hasPill: true,
   },
   {
     agent: "aiva", name: "AIVA BUILDER", subtitle: "BUILDER",
     color: "#fb923c", hat: "hardhat", prop: "wrench",
-    standby: [6.35, 1.25], working: [6.85, -0.35],
+    standby: [6.25, 1.85], standbyYaw: -0.12,
+    working: [5.65, -0.65], workingYaw: 0.48,
     hasPill: true,
   },
   {
     agent: "aiva_qa", name: "AIVA QA", subtitle: "QA AUDITOR",
     color: "#10b981", hat: "glasses", prop: "clipboard",
-    standby: [8.45, 1.35], working: [4.65, 1.05],
+    standby: [8.55, 1.85], standbyYaw: -0.18,
+    working: [8.15, 0.35], workingYaw: -0.4,
     hasPill: true,
   },
 ];
@@ -315,9 +345,10 @@ function worldToCanvas(
   x: number,
   z: number,
   zMin: number,
-  zMax: number
+  zMax: number,
+  canvasHeight: number
 ): [number, number] {
-  return [((x + 12) / 24) * 1280, ((z - zMin) / (zMax - zMin)) * 640];
+  return [((x + 12) / 24) * 1280, ((z - zMin) / (zMax - zMin)) * canvasHeight];
 }
 
 function lerpAngle(a: number, b: number, t: number) {
@@ -384,8 +415,20 @@ function createCampusFloorTexture(
 
   // Pod rugs with crisp border + clean corner label
   for (const rug of layout.rugs) {
-    const [x0, y0] = worldToCanvas(rug.x0, rug.z0, layout.zMin, layout.zMax);
-    const [x1, y1] = worldToCanvas(rug.x1, rug.z1, layout.zMin, layout.zMax);
+    const [x0, y0] = worldToCanvas(
+      rug.x0,
+      rug.z0,
+      layout.zMin,
+      layout.zMax,
+      canvas.height
+    );
+    const [x1, y1] = worldToCanvas(
+      rug.x1,
+      rug.z1,
+      layout.zMin,
+      layout.zMax,
+      canvas.height
+    );
     roundedPath(ctx, x0, y0, x1 - x0, y1 - y0, 26);
     ctx.fillStyle = pastel ? rug.fill : rug.fillDark;
     ctx.fill();
@@ -404,132 +447,179 @@ function createCampusFloorTexture(
   return tex;
 }
 
-// ── Expressive LED face (128x64, cached — never redraws unless expr changes) ─
+// ── Expressive LED face (128x64, cached — high-contrast status colors + glow) ─
+// Status color semantics:
+//   calm / blink → Sky Cyan (#38bdf8)       — Standby / Ready
+//   working      → Amber Gold (#facc15)     — Actively working at workstation
+//   happy        → Emerald Green (#4ade80)  — Completed / Brainstorming
+//   alert        → Urgent Orange-Red (#fb923c / #f87171) — Awaiting Approval / Input
+//   error        → Crimson Rose (#f43f5e)   — Task Failed / Connection Error
+//   offline      → Muted Slate (#64748b)    — Offline / Sleeping
 function drawFace(
   ctx: CanvasRenderingContext2D,
   tex: THREE.CanvasTexture,
   expr: BotExpression
 ) {
+  ctx.save();
   ctx.clearRect(0, 0, 128, 64);
-  const eyeY = 24;
-  const lx = 42;
-  const rx = 86;
+  const eyeY = 25;
+  const lx = 40;
+  const rx = 88;
   ctx.lineCap = "round";
-  ctx.lineWidth = 5;
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 6.2;
+
   switch (expr) {
     case "calm": {
-      ctx.fillStyle = "#7dd3fc";
+      ctx.shadowColor = "#38bdf8";
+      ctx.shadowBlur = 7;
+      ctx.fillStyle = "#38bdf8";
       ctx.beginPath();
-      ctx.arc(lx, eyeY, 6.5, 0, Math.PI * 2);
+      ctx.arc(lx, eyeY, 8.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(rx, eyeY, 6.5, 0, Math.PI * 2);
+      ctx.arc(rx, eyeY, 8.2, 0, Math.PI * 2);
       ctx.fill();
+      // White specular catchlight so eyes look alive from far away
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#e0f2fe";
+      ctx.beginPath();
+      ctx.arc(lx + 2.5, eyeY - 2.5, 2.3, 0, Math.PI * 2);
+      ctx.arc(rx + 2.5, eyeY - 2.5, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowColor = "#38bdf8";
+      ctx.shadowBlur = 5;
       ctx.strokeStyle = "#7dd3fc";
+      ctx.lineWidth = 5;
       ctx.beginPath();
-      ctx.arc(64, 38, 8, Math.PI * 0.15, Math.PI * 0.85);
+      ctx.arc(64, 39, 8.5, Math.PI * 0.15, Math.PI * 0.85);
       ctx.stroke();
       break;
     }
     case "blink": {
+      ctx.shadowColor = "#38bdf8";
+      ctx.shadowBlur = 5;
+      ctx.strokeStyle = "#38bdf8";
+      ctx.beginPath();
+      ctx.moveTo(lx - 9, eyeY);
+      ctx.lineTo(lx + 9, eyeY);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(rx - 9, eyeY);
+      ctx.lineTo(rx + 9, eyeY);
+      ctx.stroke();
+      ctx.lineWidth = 4.8;
       ctx.strokeStyle = "#7dd3fc";
       ctx.beginPath();
-      ctx.moveTo(lx - 8, eyeY);
-      ctx.lineTo(lx + 8, eyeY);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(rx - 8, eyeY);
-      ctx.lineTo(rx + 8, eyeY);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(64, 38, 8, Math.PI * 0.15, Math.PI * 0.85);
+      ctx.arc(64, 39, 8.5, Math.PI * 0.15, Math.PI * 0.85);
       ctx.stroke();
       break;
     }
     case "working": {
-      ctx.strokeStyle = "#fde047";
+      ctx.shadowColor = "#f59e0b";
+      ctx.shadowBlur = 8;
+      ctx.strokeStyle = "#facc15";
       ctx.beginPath();
-      ctx.moveTo(lx - 7, eyeY - 8);
-      ctx.lineTo(lx + 5, eyeY);
-      ctx.lineTo(lx - 7, eyeY + 8);
+      ctx.moveTo(lx - 8, eyeY - 8.5);
+      ctx.lineTo(lx + 6.5, eyeY);
+      ctx.lineTo(lx - 8, eyeY + 8.5);
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(rx + 7, eyeY - 8);
-      ctx.lineTo(rx - 5, eyeY);
-      ctx.lineTo(rx + 7, eyeY + 8);
+      ctx.moveTo(rx + 8, eyeY - 8.5);
+      ctx.lineTo(rx - 6.5, eyeY);
+      ctx.lineTo(rx + 8, eyeY + 8.5);
       ctx.stroke();
-      ctx.fillStyle = "#fde047";
+      ctx.fillStyle = "#fef08a";
       ctx.beginPath();
-      ctx.arc(20, 12, 2, 0, Math.PI * 2);
+      ctx.arc(19, 13, 2.8, 0, Math.PI * 2);
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(108, 14, 2.5, 0, Math.PI * 2);
+      ctx.arc(109, 13, 2.8, 0, Math.PI * 2);
       ctx.fill();
+      ctx.lineWidth = 5;
       ctx.beginPath();
-      ctx.moveTo(56, 44);
-      ctx.lineTo(72, 44);
+      ctx.moveTo(54, 46);
+      ctx.lineTo(74, 46);
       ctx.stroke();
       break;
     }
     case "happy": {
+      ctx.shadowColor = "#22c55e";
+      ctx.shadowBlur = 8;
       ctx.strokeStyle = "#4ade80";
       ctx.beginPath();
-      ctx.moveTo(lx - 8, eyeY + 3);
-      ctx.quadraticCurveTo(lx, eyeY - 8, lx + 8, eyeY + 3);
+      ctx.moveTo(lx - 9, eyeY + 4);
+      ctx.quadraticCurveTo(lx, eyeY - 10, lx + 9, eyeY + 4);
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(rx - 8, eyeY + 3);
-      ctx.quadraticCurveTo(rx, eyeY - 8, rx + 8, eyeY + 3);
+      ctx.moveTo(rx - 9, eyeY + 4);
+      ctx.quadraticCurveTo(rx, eyeY - 10, rx + 9, eyeY + 4);
       ctx.stroke();
+      ctx.lineWidth = 5.2;
       ctx.beginPath();
-      ctx.arc(64, 38, 9, Math.PI * 0.12, Math.PI * 0.88);
+      ctx.arc(64, 38, 10, Math.PI * 0.12, Math.PI * 0.88);
       ctx.stroke();
       break;
     }
     case "alert": {
-      ctx.fillStyle = "#f87171";
+      ctx.shadowColor = "#f97316";
+      ctx.shadowBlur = 9;
+      ctx.fillStyle = "#fb923c";
       for (const ex of [lx, rx]) {
-        ctx.fillRect(ex - 3, eyeY - 10, 6, 12);
+        roundedPath(ctx, ex - 3.6, eyeY - 12, 7.2, 14, 3.5);
+        ctx.fill();
         ctx.beginPath();
-        ctx.arc(ex, eyeY + 9, 3.2, 0, Math.PI * 2);
+        ctx.arc(ex, eyeY + 9, 3.8, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.strokeStyle = "#f87171";
+      ctx.strokeStyle = "#fdba74";
+      ctx.lineWidth = 5;
       ctx.beginPath();
-      ctx.arc(64, 50, 6, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.arc(64, 51, 7, Math.PI * 1.15, Math.PI * 1.85);
       ctx.stroke();
       break;
     }
     case "error": {
+      ctx.shadowColor = "#e11d48";
+      ctx.shadowBlur = 9;
       ctx.strokeStyle = "#fb7185";
       for (const ex of [lx, rx]) {
         ctx.beginPath();
-        ctx.moveTo(ex - 7, eyeY - 7);
-        ctx.lineTo(ex + 7, eyeY + 7);
+        ctx.moveTo(ex - 8, eyeY - 8);
+        ctx.lineTo(ex + 8, eyeY + 8);
         ctx.stroke();
         ctx.beginPath();
-        ctx.moveTo(ex + 7, eyeY - 7);
-        ctx.lineTo(ex - 7, eyeY + 7);
+        ctx.moveTo(ex + 8, eyeY - 8);
+        ctx.lineTo(ex - 8, eyeY + 8);
         ctx.stroke();
       }
+      ctx.lineWidth = 5;
       ctx.beginPath();
-      ctx.arc(64, 50, 7, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.arc(64, 51, 7.5, Math.PI * 1.15, Math.PI * 1.85);
       ctx.stroke();
       break;
     }
     case "offline": {
+      ctx.shadowBlur = 0;
       ctx.strokeStyle = "#64748b";
+      ctx.lineWidth = 5.2;
       ctx.beginPath();
-      ctx.moveTo(lx - 8, eyeY);
-      ctx.lineTo(lx + 8, eyeY);
+      ctx.moveTo(lx - 9, eyeY + 1);
+      ctx.lineTo(lx + 9, eyeY + 1);
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(rx - 8, eyeY);
-      ctx.lineTo(rx + 8, eyeY);
+      ctx.moveTo(rx - 9, eyeY + 1);
+      ctx.lineTo(rx + 9, eyeY + 1);
+      ctx.stroke();
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(57, 46);
+      ctx.lineTo(71, 46);
       ctx.stroke();
       break;
     }
   }
+  ctx.restore();
   tex.needsUpdate = true;
 }
 
@@ -720,22 +810,24 @@ function buildHat(style: RosterHatStyle, color: string): THREE.Group {
       break;
     }
     case "glasses": {
+      // Sleek titanium-slate frames so LED eye status colors (cyan/gold/emerald/orange/rose)
+      // shine straight through the lenses without blue color interference.
       const frameMat = new THREE.MeshStandardMaterial({
-        color: 0x0ea5e9, roughness: 0.3, metalness: 0.5,
-        emissive: 0x0ea5e9, emissiveIntensity: 0.25,
+        color: 0xcbd5e1, roughness: 0.28, metalness: 0.72,
       });
-      const lensGeo = new THREE.TorusGeometry(0.075, 0.016, 8, 20);
+      const lensGeo = new THREE.TorusGeometry(0.088, 0.013, 8, 22);
       const lensL = new THREE.Mesh(lensGeo, frameMat);
-      lensL.position.set(-0.115, 1.20, 0.345);
+      lensL.position.set(-0.112, 1.205, 0.352);
       const lensR = new THREE.Mesh(lensGeo, frameMat);
-      lensR.position.set(0.115, 1.20, 0.345);
-      const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.016, 0.016), frameMat);
-      bridge.position.set(0, 1.22, 0.35);
+      lensR.position.set(0.112, 1.205, 0.352);
+      const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.014, 0.014), frameMat);
+      bridge.position.set(0, 1.218, 0.356);
       const antennaStem = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 6), frameMat);
       antennaStem.position.set(0.08, 1.56, 0);
+      const tipColor = new THREE.Color(color);
       const antennaTip = new THREE.Mesh(
         new THREE.SphereGeometry(0.025, 8, 8),
-        new THREE.MeshStandardMaterial({ color: 0xf472b6, emissive: 0xf472b6, emissiveIntensity: 1.0, roughness: 0.3 })
+        new THREE.MeshStandardMaterial({ color: tipColor, emissive: tipColor, emissiveIntensity: 0.9, roughness: 0.3 })
       );
       antennaTip.position.set(0.08, 1.63, 0);
       g.add(lensL, lensR, bridge, antennaStem, antennaTip);
@@ -902,7 +994,8 @@ function buildChibiBot(spec: ChibiBotSpec): ChibiRig {
   const body = new THREE.Group();
   root.add(body);
 
-  const coatMat = new THREE.MeshStandardMaterial({ color: spec.color, roughness: 0.62, metalness: 0.08 });
+  const baseCoatColor = new THREE.Color(spec.color);
+  const coatMat = new THREE.MeshStandardMaterial({ color: baseCoatColor.clone(), roughness: 0.62, metalness: 0.08 });
   const skinMat = new THREE.MeshStandardMaterial({ color: 0xfffdf9, roughness: 0.55, metalness: 0.02 });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.25 });
 
@@ -1051,6 +1144,7 @@ function buildChibiBot(spec: ChibiBotSpec): ChibiRig {
     leftArm,
     rightArm,
     coatMat,
+    baseCoatColor,
     faceTex,
     faceCtx,
     faceExpr: "calm",
@@ -1066,6 +1160,7 @@ function buildChibiBot(spec: ChibiBotSpec): ChibiRig {
     statusPillTex,
     lastPillKind: "none",
     targetPos: new THREE.Vector3(),
+    targetYaw: 0,
     working: false,
     walkPhase: 0,
     idlePhase: (hashSlug(spec.name + spec.subtitle) % 628) / 100,
@@ -1161,15 +1256,25 @@ export function createWorkshopScene(
   floorMesh.position.set(0, 0, 0.2);
   scene.add(floorMesh);
 
+  // Front floor Emergency LED bar (shifts south with dynamic floor zMax)
+  const ledMat = new THREE.MeshStandardMaterial({
+    color: 0x450a0a, emissive: 0xef4444, emissiveIntensity: 0.12, roughness: 0.4,
+  });
+  const ledBar = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.07, 0.14), ledMat);
+  ledBar.position.set(0, 0.045, 6.0);
+  const ledBase = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.05, 0.2), frameDarkMat);
+  ledBase.position.set(0, 0.02, 6.0);
+  scene.add(ledBar, ledBase);
+
+  let activeZoneFocus: TeamZoneId = "all";
+  let userAdjustedCamera = false;
+
   // ── Phase E: dynamic South-Annex pods for custom departments ──
   const dynamicPodsGroup = new THREE.Group();
   scene.add(dynamicPodsGroup);
   const dynamicPodCenters = new Map<string, THREE.Vector3>();
   const dynamicTeamFocus = new Map<string, { pos: THREE.Vector3; target: THREE.Vector3 }>();
-  const dynamicTeamSlots = new Map<
-    string,
-    { standby: Array<[number, number]>; working: (slotIdx: number) => [number, number] }
-  >();
+  const dynamicTeamSlots = new Map<string, TeamSlotLayout>();
   const dynamicProps = new Map<string, PropType>();
   let extraLayoutSignature = "";
   const dynamicAllCam = {
@@ -1186,6 +1291,12 @@ export function createWorkshopScene(
     const deskMat = new THREE.MeshStandardMaterial({ color: 0xd4a373, roughness: 0.6 });
     const legMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.55 });
     const laptopMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.4 });
+    const screenMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      emissive: new THREE.Color(theme.color),
+      emissiveIntensity: 0.35,
+      roughness: 0.4,
+    });
     const trayMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(theme.color),
       emissive: new THREE.Color(theme.color),
@@ -1195,36 +1306,39 @@ export function createWorkshopScene(
     const potMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.8 });
     const leafMat = new THREE.MeshStandardMaterial({ color: 0x34d399, roughness: 0.6 });
 
-    // Desk
-    const deskTop = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.07, 0.95), deskMat);
-    deskTop.position.set(cx, 1.02, cz - 0.85);
+    // Waist-high executive desk (y=0.76) centered at cz - 0.28 so working bots
+    // stand behind the desk (cz - 1.08) facing +Z over the laptop toward the camera!
+    const deskZ = cz - 0.28;
+    const deskTop = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.07, 0.92), deskMat);
+    deskTop.position.set(cx, 0.76, deskZ);
     g.add(deskTop);
-    const legGeo = new THREE.BoxGeometry(0.06, 1.0, 0.06);
+    const legGeo = new THREE.BoxGeometry(0.06, 0.74, 0.06);
     for (const [lx, lz] of [
-      [cx - 1.1, cz - 1.25],
-      [cx + 1.1, cz - 1.25],
-      [cx - 1.1, cz - 0.45],
-      [cx + 1.1, cz - 0.45],
+      [cx - 1.1, deskZ - 0.38],
+      [cx + 1.1, deskZ - 0.38],
+      [cx - 1.1, deskZ + 0.38],
+      [cx + 1.1, deskZ + 0.38],
     ] as const) {
       const leg = new THREE.Mesh(legGeo, legMat);
-      leg.position.set(lx, 0.5, lz);
+      leg.position.set(lx, 0.37, lz);
       g.add(leg);
     }
 
-    // Dark laptop on the desk
-    const laptopBase = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.025, 0.34), laptopMat);
-    laptopBase.position.set(cx - 0.55, 1.07, cz - 0.85);
-    const laptopScreen = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.32, 0.02), laptopMat);
-    laptopScreen.position.set(cx - 0.55, 1.22, cz - 1.01);
-    laptopScreen.rotation.x = -0.18;
+    // Laptop facing the executive side behind the desk (-Z) so the working bot
+    // faces +Z (toward laptop AND user camera) with LED eyes 100% visible
+    const laptopBase = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.025, 0.32), laptopMat);
+    laptopBase.position.set(cx - 0.58, 0.81, deskZ);
+    const laptopScreen = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.3, 0.02), screenMat);
+    laptopScreen.position.set(cx - 0.58, 0.95, deskZ + 0.15);
+    laptopScreen.rotation.x = 0.2;
     g.add(laptopBase, laptopScreen);
 
-    // Department-color tray
+    // Department-color document tray on right side of desk
     const tray = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.05, 0.3), trayMat);
-    tray.position.set(cx + 0.62, 1.08, cz - 0.85);
+    tray.position.set(cx + 0.58, 0.82, deskZ);
     g.add(tray);
 
-    // Mini plant in the front-right corner of the pod
+    // Mini plant in the back-right corner of the pod
     const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 0.16, 10), potMat);
     pot.position.set(x1 - 0.55, 0.08, z0 + 0.55);
     g.add(pot);
@@ -1240,25 +1354,37 @@ export function createWorkshopScene(
   };
 
   // Re-derive the South-Annex layout from the current roster (only when the
-  // set of custom department ids OR their display labels changes — zero
+  // set of custom department ids, colors, OR display labels changes — zero
   // allocation otherwise).
-  const rebuildDynamicLayout = (st: WorkshopSceneState) => {
+  const rebuildDynamicLayout = (
+    st: WorkshopSceneState,
+    onAllCamChanged?: () => void
+  ) => {
     const list = st.rosterBots.slice(0, ROSTER_MAX_VISIBLE);
     const extraTeams: string[] = [];
     const teamLabels = new Map<string, string>();
+    const teamColors = new Map<string, string>();
     const seenTeam = new Set<string>();
     for (const bot of list) {
-      if (!isCoreTeamId(bot.team) && !seenTeam.has(bot.team)) {
-        seenTeam.add(bot.team);
-        extraTeams.push(bot.team);
-        // Task 1.3: honor the roster bot's explicit team_label for the rug
+      if (!isCoreTeamId(bot.team)) {
+        if (!seenTeam.has(bot.team)) {
+          seenTeam.add(bot.team);
+          extraTeams.push(bot.team);
+        }
         const label =
           typeof bot.teamLabel === "string" ? bot.teamLabel.trim() : "";
-        if (label) teamLabels.set(bot.team, label);
+        if (label && !teamLabels.has(bot.team)) teamLabels.set(bot.team, label);
+        const color =
+          typeof bot.color === "string" && /^#[0-9a-fA-F]{6}$/.test(bot.color.trim())
+            ? bot.color.trim()
+            : "";
+        if (color && !teamColors.has(bot.team)) teamColors.set(bot.team, color);
       }
     }
     const signature = extraTeams
-      .map((t) => `${t}:${teamLabels.get(t) ?? ""}`)
+      .map(
+        (t) => `${t}:${teamColors.get(t) ?? ""}:${teamLabels.get(t) ?? ""}`
+      )
       .join(",");
     if (signature === extraLayoutSignature) return;
     extraLayoutSignature = signature;
@@ -1292,7 +1418,11 @@ export function createWorkshopScene(
         const team = rowTeams[k];
         const [x0, x1] = bounds[k];
         const cx = (x0 + x1) / 2;
-        const theme = getDepartmentTheme(team, undefined, teamLabels.get(team));
+        const theme = getDepartmentTheme(
+          team,
+          teamColors.get(team),
+          teamLabels.get(team)
+        );
         rugs.push({
           x0, x1, z0, z1,
           fill: theme.rugFillPastel,
@@ -1308,13 +1438,20 @@ export function createWorkshopScene(
         });
         dynamicTeamSlots.set(team, {
           standby: [
-            [cx - 2.2, cz + 0.6],
-            [cx - 0.9, cz + 1.2],
-            [cx + 0.9, cz + 1.2],
-            [cx + 2.2, cz + 0.6],
-            [cx, cz + 1.7],
+            [cx - 1.25, cz + 0.95],
+            [cx + 1.25, cz + 0.95],
+            [cx, cz + 1.15],
+            [cx - 2.25, cz + 0.65],
+            [cx + 2.25, cz + 0.65],
           ],
-          working: (i) => [cx + (i % 2 === 0 ? -0.45 : 0.45), cz - 0.15],
+          standbyYaw: 0.0,
+          // Walks behind the executive desk (staggered X from standby bots) and
+          // faces +Z (0.0 rad) straight over the laptop/tray toward the camera!
+          working: (i) => [
+            cx + (i % 2 === 0 ? -0.58 : 0.58),
+            cz - 1.08,
+            0.0,
+          ],
         });
         dynamicProps.set(team, theme.prop);
         buildDynamicPod({ team, theme, cx, cz, x0, x1, z0, z1 });
@@ -1339,11 +1476,15 @@ export function createWorkshopScene(
     floorMesh.geometry = new THREE.PlaneGeometry(24.0, totalDepth);
     floorMesh.position.set(0, 0, (zMin + zMax) / 2);
 
+    ledBar.position.z = zMax - 0.3;
+    ledBase.position.z = zMax - 0.3;
+
     controls.maxDistance = 24.0 + rows * 6.0;
 
     // Dynamic "All Campus" camera preset (glides out as the annex grows).
-    dynamicAllCam.pos.set(0.2, 8.3 + rows * 1.6, 16.4 + rows * 4.6);
-    dynamicAllCam.target.set(0, 0.9, 0.2 + rows * 1.8);
+    dynamicAllCam.pos.set(0.2, 8.3 + rows * 1.9, 16.4 + rows * 5.0);
+    dynamicAllCam.target.set(0, 0.9, 0.2 + rows * 2.1);
+    onAllCamChanged?.();
   };
 
   // Cutaway back wall (z = -5.7): warm sand-cream upper + oak wainscoting + oak trim
@@ -1409,16 +1550,6 @@ export function createWorkshopScene(
   };
   addSiren(-3.85);
   addSiren(3.85);
-
-  // Front floor Emergency LED bar
-  const ledMat = new THREE.MeshStandardMaterial({
-    color: 0x450a0a, emissive: 0xef4444, emissiveIntensity: 0.12, roughness: 0.4,
-  });
-  const ledBar = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.07, 0.14), ledMat);
-  ledBar.position.set(0, 0.045, 6.0);
-  const ledBase = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.05, 0.2), frameDarkMat);
-  ledBase.position.set(0, 0.02, 6.0);
-  scene.add(ledBar, ledBase);
 
   // ── Pod 1 Center — COMMAND & STRATEGY: Strategy Hub Table + Holo-Core ──
   const tableRim = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.06, 1.6), oakMat);
@@ -1738,7 +1869,8 @@ export function createWorkshopScene(
     });
     rig.root.position.set(def.standby[0], 0, def.standby[1]);
     rig.targetPos.set(def.standby[0], 0, def.standby[1]);
-    rig.root.rotation.y = Math.atan2(0 - def.standby[0], 0.2 - def.standby[1]);
+    rig.targetYaw = def.standbyYaw;
+    rig.root.rotation.y = def.standbyYaw;
     rig.root.userData.agentName = def.agent;
     scene.add(rig.root);
     coreRigs.set(def.agent, rig);
@@ -1774,77 +1906,107 @@ export function createWorkshopScene(
     } = deriveCoreRigActivity(st);
     const anyBrain = st.mode === "brainstorming";
 
-    // ANTIGRAVITY — IDE PM (center machine / blueprint desk — stays on standby when Chief works solo)
+    // ANTIGRAVITY — IDE PM (left side of Holo-Core Strategy Table when active)
     const ag = coreRigs.get("antigravity")!;
+    const agAlert = Boolean(st.antigravityAwaiting);
     ag.targetPos.set(
-      agBrain ? -1.75 : agWorking ? -1.10 : -1.55,
+      agBrain ? -1.68 : agWorking ? -1.82 : -1.45,
       0,
-      agBrain ? 0.25 : agWorking ? 0.95 : 1.55
+      agBrain ? -0.42 : agWorking ? 0.2 : 1.75
     );
+    ag.targetYaw = agAlert ? 0.0 : agBrain ? 0.45 : agWorking ? 0.55 : 0.16;
     ag.baseExpr =
       st.antigravityStatus === "offline" ? "offline"
       : st.antigravityStatus === "error" ? "error"
-      : agBrain ? "happy"
+      : agAlert ? "alert"
+      : agBrain || st.antigravityCompleted ? "happy"
       : agWorking ? "working"
       : "calm";
-    ag.working = agWorking;
+    ag.working = agWorking && !agAlert;
 
-    // AIVA CHIEF — OpenCode Desktop PM (Monitor-Only)
+    // AIVA CHIEF — OpenCode Desktop PM (right side of Holo-Core Strategy Table)
     const chief = coreRigs.get("aiva_chief")!;
     const chiefConn = st.aivaChiefConnState;
+    const chiefAlert = st.aivaChiefAwaitingInput;
     setPill(chief, chiefConn === "offline" ? "offline" : chiefConn === "error" ? "error" : "none");
     chief.targetPos.set(
-      chiefBrain ? -0.35 : chiefDual ? 1.25 : chiefWorking ? 0.95 : 1.55,
+      chiefBrain ? 1.68 : chiefDual || chiefWorking ? 1.82 : 1.45,
       0,
-      chiefBrain ? 0.25 : chiefDual || chiefWorking ? 0.95 : 1.55
+      chiefBrain ? -0.42 : chiefDual || chiefWorking ? 0.2 : 1.75
     );
+    chief.targetYaw = chiefAlert
+      ? 0.0
+      : chiefBrain
+        ? -0.45
+        : chiefDual || chiefWorking
+          ? -0.55
+          : -0.16;
     chief.baseExpr =
       chiefConn === "offline" ? "offline"
       : chiefConn === "error" ? "error"
-      : chiefBrain ? "happy"
+      : chiefAlert ? "alert"
+      : chiefBrain || st.aivaChiefCompleted ? "happy"
       : chiefWorking ? "working"
       : "calm";
-    chief.working = chiefWorking;
+    chief.working = chiefWorking && !chiefAlert;
 
-    // AIVA CRITIC — 2nd opinion (huddles at blueprint desk during brainstorming)
+    // AIVA CRITIC — 2nd opinion (behind Holo-Core facing +Z during brainstorming)
     const critic = coreRigs.get("aiva_critic")!;
     const criticConn = st.aivaCriticConnState;
+    const criticAlert = Boolean(st.aivaCriticAwaiting);
     setPill(critic, criticConn === "offline" ? "offline" : criticConn === "error" ? "error" : "none");
     critic.targetPos.set(
-      anyBrain ? -1.55 : criticCoop ? -2.15 : -2.45,
+      anyBrain ? 0.0 : criticCoop || criticWorking ? -2.2 : -2.45,
       0,
-      anyBrain ? -0.45 : criticCoop ? 0.95 : -0.55
+      anyBrain ? -1.15 : criticCoop || criticWorking ? 0.85 : -1.15
     );
+    critic.targetYaw = criticAlert
+      ? 0.0
+      : anyBrain
+        ? 0.0
+        : criticCoop || criticWorking
+          ? 0.45
+          : 0.22;
     critic.baseExpr =
       criticConn === "offline" ? "offline"
       : criticConn === "error" ? "error"
+      : criticAlert ? "alert"
+      : st.aivaCriticCompleted ? "happy"
       : criticWorking ? "working"
       : "calm";
-    critic.working = criticWorking;
+    critic.working = criticWorking && !criticAlert;
 
-    // AIVA BUILDER — heavy fab (engineering pod)
+    // AIVA BUILDER — heavy fab (between Cobot Arm & Dev Desk facing 3/4 front-right)
     const builder = coreRigs.get("aiva")!;
     const builderConn = st.aivaBuilderConnState;
+    const builderAlert = Boolean(st.aivaAwaiting);
     setPill(builder, builderConn === "offline" ? "offline" : builderConn === "error" ? "error" : "none");
-    builder.targetPos.set(builderWorking ? 6.85 : 6.35, 0, builderWorking ? -0.35 : 1.25);
+    builder.targetPos.set(builderWorking ? 5.65 : 6.25, 0, builderWorking ? -0.65 : 1.85);
+    builder.targetYaw = builderAlert ? 0.0 : builderWorking ? 0.48 : -0.12;
     builder.baseExpr =
       builderConn === "offline" ? "offline"
       : builderConn === "error" ? "error"
+      : builderAlert ? "alert"
+      : st.aivaCompleted ? "happy"
       : builderWorking ? "working"
       : "calm";
-    builder.working = builderWorking;
+    builder.working = builderWorking && !builderAlert;
 
-    // AIVA QA — auditor (walks to front-center during audit)
+    // AIVA QA — auditor (walks right beside QA Checklist Stand & right monitor)
     const qa = coreRigs.get("aiva_qa")!;
     const qaConn = st.aivaQaConnState;
+    const qaAlert = Boolean(st.aivaQaAwaiting);
     setPill(qa, qaConn === "offline" ? "offline" : qaConn === "error" ? "error" : "none");
-    qa.targetPos.set(qaWorking ? 4.65 : 8.45, 0, qaWorking ? 1.05 : 1.35);
+    qa.targetPos.set(qaWorking ? 8.15 : 8.55, 0, qaWorking ? 0.35 : 1.85);
+    qa.targetYaw = qaAlert ? 0.0 : qaWorking ? -0.4 : -0.18;
     qa.baseExpr =
       qaConn === "offline" ? "offline"
       : qaConn === "error" ? "error"
+      : qaAlert ? "alert"
+      : st.aivaQaCompleted ? "happy"
       : qaWorking ? "working"
       : "calm";
-    qa.working = qaWorking;
+    qa.working = qaWorking && !qaAlert;
 
     for (const [agent, rig] of coreRigs) {
       rig.selectionRing.visible = selected === agent;
@@ -1891,21 +2053,30 @@ export function createWorkshopScene(
         });
         rig.root.position.set(sx, 0, sz);
         rig.targetPos.set(sx, 0, sz);
+        rig.targetYaw = slots.standbyYaw;
+        rig.root.rotation.y = slots.standbyYaw;
         scene.add(rig.root);
         entry = { rig, signature: sig, slotIdx, team: bot.team };
         rosterRigs.set(bot.slug, entry);
       }
       seen.add(bot.slug);
       const [sx, sz] = slots.standby[entry.slotIdx % slots.standby.length];
-      if (bot.status === "working") {
-        const [wx, wz] = slots.working(entry.slotIdx);
+      if (bot.status === "working" || bot.status === "awaiting_approval") {
+        const [wx, wz, wyaw] = slots.working(entry.slotIdx);
         entry.rig.targetPos.set(wx, 0, wz);
-        entry.rig.baseExpr = "working";
-        entry.rig.working = true;
+        entry.rig.targetYaw = bot.status === "awaiting_approval" ? 0.0 : wyaw;
+        entry.rig.baseExpr =
+          bot.status === "awaiting_approval" ? "alert" : "working";
+        entry.rig.working = bot.status === "working";
       } else {
         entry.rig.targetPos.set(sx, 0, sz);
+        entry.rig.targetYaw = slots.standbyYaw;
         entry.rig.baseExpr =
-          bot.status === "completed" ? "happy" : bot.status === "error" ? "error" : "calm";
+          bot.status === "completed"
+            ? "happy"
+            : bot.status === "error"
+              ? "error"
+              : "calm";
         entry.rig.working = false;
       }
     }
@@ -1990,9 +2161,11 @@ export function createWorkshopScene(
     downX = e.clientX;
     downY = e.clientY;
     camGlideActive = false;
+    userAdjustedCamera = true;
   };
   const onWheel = () => {
     camGlideActive = false;
+    userAdjustedCamera = true;
   };
   const onPointerUp = (e: PointerEvent) => {
     if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
@@ -2025,12 +2198,14 @@ export function createWorkshopScene(
   let lastFrameMs = performance.now();
   let rafId = 0;
 
+  const OFFLINE_COAT_TINT = new THREE.Color(0x64748b);
+
   const tickRig = (rig: ChibiRig, dt: number, t: number) => {
     const dx = rig.targetPos.x - rig.root.position.x;
     const dz = rig.targetPos.z - rig.root.position.z;
     const dist = Math.hypot(dx, dz);
     if (dist > 0.035) {
-      // Cute waddle walk cycle
+      // Cute waddle walk cycle toward destination
       const k = Math.min(1, dt * 3.4);
       rig.root.position.x += dx * k;
       rig.root.position.z += dz * k;
@@ -2043,6 +2218,13 @@ export function createWorkshopScene(
       rig.rightArm.rotation.x = swing * 0.6;
       rig.body.position.y = Math.abs(Math.sin(rig.walkPhase)) * 0.05;
     } else {
+      // Smoothly turn to face targetYaw (desk laptop / 3/4 camera angle / forward standby)
+      // so the bot's LED status eyes are ALWAYS visible after walking!
+      rig.root.rotation.y = lerpAngle(
+        rig.root.rotation.y,
+        rig.targetYaw,
+        Math.min(1, dt * 6.5)
+      );
       rig.leftLeg.rotation.x *= 0.8;
       rig.rightLeg.rotation.x *= 0.8;
       rig.leftArm.rotation.x *= 0.8;
@@ -2051,11 +2233,21 @@ export function createWorkshopScene(
       if (rig.working) {
         rig.rightArm.rotation.z = -0.7 + Math.sin(t * 7.5 + rig.idlePhase) * 0.3;
         rig.leftArm.rotation.z = 0.15;
+      } else if (rig.baseExpr === "alert") {
+        // Gentle attention wave while awaiting user approval / input
+        rig.rightArm.rotation.z = -1.15 + Math.sin(t * 6.0) * 0.22;
+        rig.leftArm.rotation.z *= 0.85;
       } else {
         rig.rightArm.rotation.z *= 0.85;
         rig.leftArm.rotation.z *= 0.85;
       }
     }
+
+    // Desaturate coat slightly when offline; restore true team color when online
+    const desiredCoat =
+      rig.baseExpr === "offline" ? OFFLINE_COAT_TINT : rig.baseCoatColor;
+    rig.coatMat.color.lerp(desiredCoat, Math.min(1, dt * 6));
+
     // Expressive LED face (cached — never redraws unless expression changes)
     if (rig.baseExpr !== "calm") {
       setFace(rig, rig.baseExpr);
@@ -2075,10 +2267,26 @@ export function createWorkshopScene(
         rig.blinkUntil = t + 0.13;
       }
     }
-    // Active status halo pulse
-    if (rig.working) {
+
+    // Status-colored floor halo ring matching LED eye state:
+    //   working → Gold (#f59e0b), alert → Red-Orange (#ef4444),
+    //   error → Rose-Red (#f43f5e), happy → Emerald (#22c55e), calm/offline → hidden
+    if (rig.baseExpr === "working") {
       rig.statusHalo.visible = true;
-      rig.statusHaloMat.opacity = 0.32 + Math.sin(t * 5 + rig.idlePhase) * 0.18;
+      rig.statusHaloMat.color.setHex(0xf59e0b);
+      rig.statusHaloMat.opacity = 0.36 + Math.sin(t * 5.2 + rig.idlePhase) * 0.18;
+    } else if (rig.baseExpr === "alert") {
+      rig.statusHalo.visible = true;
+      rig.statusHaloMat.color.setHex(0xef4444);
+      rig.statusHaloMat.opacity = 0.5 + Math.sin(t * 8.5) * 0.25;
+    } else if (rig.baseExpr === "error") {
+      rig.statusHalo.visible = true;
+      rig.statusHaloMat.color.setHex(0xf43f5e);
+      rig.statusHaloMat.opacity = 0.42 + Math.sin(t * 4.0) * 0.18;
+    } else if (rig.baseExpr === "happy") {
+      rig.statusHalo.visible = true;
+      rig.statusHaloMat.color.setHex(0x22c55e);
+      rig.statusHaloMat.opacity = 0.28 + Math.sin(t * 3.2 + rig.idlePhase) * 0.12;
     } else {
       rig.statusHalo.visible = false;
       rig.statusHaloMat.opacity = 0;
@@ -2159,7 +2367,11 @@ export function createWorkshopScene(
       currentState = state;
       ecoPaused = ecoMode;
       drawWallboard(wallboardCtx, wallboardTex, state);
-      rebuildDynamicLayout(state);
+      rebuildDynamicLayout(state, () => {
+        if (activeZoneFocus === "all" && !userAdjustedCamera) {
+          glideTo(dynamicAllCam.pos, dynamicAllCam.target);
+        }
+      });
       updateCoreBots(state, selectedAgent);
       reconcileRoster(state);
       updateParcel(state);
@@ -2169,12 +2381,16 @@ export function createWorkshopScene(
     },
     resetCamera: () => {
       camGlideActive = false;
+      activeZoneFocus = "all";
+      userAdjustedCamera = false;
       camera.position.copy(dynamicAllCam.pos);
       controls.target.copy(dynamicAllCam.target);
       controls.update();
     },
     setTeamFocus: (zone: TeamZoneId) => {
+      activeZoneFocus = zone;
       if (zone === "all") {
+        userAdjustedCamera = false;
         glideTo(dynamicAllCam.pos, dynamicAllCam.target);
         return;
       }

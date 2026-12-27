@@ -39,7 +39,7 @@ function isAllowedLocalUrl(rawUrl: string): boolean {
  */
 export function verifyLocalMutationRequest(
   req: NextRequest,
-  opts?: { allowLanSession?: boolean }
+  opts?: { allowLanSession?: boolean; allowMultipartWithHeader?: boolean }
 ): NextResponse | null {
   if (isLanGatewayRequest(req)) {
     if (opts?.allowLanSession !== true) {
@@ -137,9 +137,12 @@ export function verifyLocalMutationRequest(
 
   const contentType = req.headers.get("content-type")?.trim().toLowerCase() ?? "";
   const userAgent = req.headers.get("user-agent") ?? "";
+  const multipartAuthorized =
+    opts?.allowMultipartWithHeader === true &&
+    req.headers.get("x-orbit-upload") === "1";
   if (
     contentType.startsWith("application/x-www-form-urlencoded") ||
-    contentType.startsWith("multipart/form-data") ||
+    (contentType.startsWith("multipart/form-data") && !multipartAuthorized) ||
     (contentType.startsWith("text/plain") && userAgent.includes("Mozilla/"))
   ) {
     return NextResponse.json(
