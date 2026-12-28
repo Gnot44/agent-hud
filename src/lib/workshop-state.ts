@@ -44,6 +44,7 @@ export interface RosterBotInput {
   teamLabel?: string;
   color?: string;
   hat?: string;
+  model?: string;
   local_only?: boolean;
   localOnly?: boolean;
   skills?: string[];
@@ -57,7 +58,13 @@ export interface RosterBotVisual {
   color: string;
   hat: RosterHatStyle;
   localOnly: boolean;
-  status: "idle" | "working" | "awaiting_approval" | "completed" | "error";
+  status:
+    | "idle"
+    | "working"
+    | "awaiting_approval"
+    | "completed"
+    | "error"
+    | "offline";
   speech: string | null;
 }
 
@@ -650,6 +657,21 @@ export function deriveWorkshopState(
         speechSource = newest;
       }
     }
+    const effectiveBotModel = (
+      snapshot.roleConfigs?.[`bot:${slug}`] ??
+      b.model ??
+      "aiva/qwen3.8-flash-next"
+    )
+      .trim()
+      .toLowerCase();
+    if (
+      status === "idle" &&
+      !aivaFallbackSolo &&
+      aivaConnState === "offline" &&
+      effectiveBotModel.startsWith("aiva/")
+    ) {
+      status = "offline";
+    }
     return {
       slug,
       name: (b.name ?? "").trim() || slug,
@@ -660,11 +682,13 @@ export function deriveWorkshopState(
       localOnly: Boolean(b.local_only ?? b.localOnly),
       status,
       speech:
-        status !== "idle" && speechSource
-          ? speechSource.title.slice(0, 72)
-          : status !== "idle" && activeMission
-            ? activeMission.step_label.slice(0, 72)
-            : null,
+        status === "offline"
+          ? "AIVA ออฟไลน์ — หยุดรับงานชั่วคราว"
+          : status !== "idle" && speechSource
+            ? speechSource.title.slice(0, 72)
+            : status !== "idle" && activeMission
+              ? activeMission.step_label.slice(0, 72)
+              : null,
     };
   });
 

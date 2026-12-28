@@ -520,6 +520,7 @@ export default function AgentHudPage() {
             prefill={pendingPrefill}
             onConsumePrefill={() => setPendingPrefill(null)}
             onTaskAction={triggerAction}
+            onRetryAiva={() => handleAivaHealthAction("check")}
           />
         </section>
       )}

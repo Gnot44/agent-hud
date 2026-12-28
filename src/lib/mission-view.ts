@@ -872,3 +872,29 @@ export function deriveUnifiedMissionItems(input: {
     return (Date.parse(b.startedAt) || 0) - (Date.parse(a.startedAt) || 0);
   });
 }
+
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+const FATAL_CLI_ERROR_LINE_RE =
+  /^Error:\s*(?:ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|EAI_AGAIN|Unable to connect|Connection refused|socket hang up|fetch failed|ProviderModelNotFound|ModelNotFound|ServiceUnavailableError)/i;
+const CLI_WRAPPER_OR_RETRY_LINE_RE =
+  /^(?:!\s*retrying\s*\(attempt\s*\d+\):|={5,}|Delegating Task to AIVA|\[AGENT HUD|\[MEMORY\]|>\s+\S+\s+·)/i;
+
+/**
+ * Detects when an OpenCode / wrapper stdout+stderr capture actually terminated
+ * with an unrecovered transport or provider connection failure (e.g. 11 retries
+ * ending in `Error: ETIMEDOUT: Unable to connect...`) even if the wrapper exited 0.
+ * Never triggers on normal Markdown prose unless the final non-noise line itself
+ * is a raw `Error: <transport>` failure.
+ */
+export function hasFatalCliTransportError(rawOutput: string): boolean {
+  const clean = (rawOutput ?? "").replace(ANSI_ESCAPE_RE, "").trim();
+  if (!clean) return false;
+  const nonEmpty = clean
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !CLI_WRAPPER_OR_RETRY_LINE_RE.test(l));
+  if (nonEmpty.length === 0) return false;
+  const lastLine = nonEmpty[nonEmpty.length - 1];
+  if (FATAL_CLI_ERROR_LINE_RE.test(lastLine)) return true;
+  return nonEmpty.every((l) => FATAL_CLI_ERROR_LINE_RE.test(l));
+}

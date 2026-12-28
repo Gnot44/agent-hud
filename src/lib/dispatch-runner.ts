@@ -36,10 +36,13 @@ import {
   SAVE_ADVICE_PROMPT_HINT,
   compileMissionMarkdownReport,
   formatSaveAdviceMarkdownCallout,
+  hasFatalCliTransportError,
   parseNextStepDirectives,
   parseSaveAdviceDirective,
   stripMissionDirectives,
 } from "./mission-view";
+
+export { hasFatalCliTransportError };
 import { startAutonomousMission } from "./mission-runner";
 import { recallWikiNotes } from "./wiki-recall";
 import type { AgentName, MissionTrailStep } from "./types";
@@ -306,6 +309,47 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
   const effectiveModel = (configuredBotModel || DEFAULT_LOCAL_MODEL).trim();
   const roleLocalOnly = !botId && Number(roleRow?.local_only ?? 0) === 1;
   const workerLocalOnly = botId ? botLocalOnly : roleLocalOnly;
+
+  // Pre-flight AIVA Offline Gate: when the collector or health endpoint has
+  // confirmed the Local AIVA server is unreachable (`status = 'offline'` and
+  // `metrics.server_reachable === false`), immediately block dispatching to any
+  // `aiva/*` model with HTTP 503 instead of hanging 5+ minutes on CLI retries.
+  if (effectiveModel.toLowerCase().startsWith("aiva/")) {
+    const aivaHbRow = db
+      .prepare(
+        `SELECT status, metrics FROM agent_heartbeats WHERE agent_name = 'aiva'`
+      )
+      .get() as { status?: string; metrics?: string } | undefined;
+    if (aivaHbRow?.status === "offline") {
+      let hbMetrics: {
+        server_reachable?: boolean;
+        server_url?: string;
+        last_error?: string;
+      } = {};
+      try {
+        if (aivaHbRow.metrics) {
+          hbMetrics = JSON.parse(aivaHbRow.metrics) as typeof hbMetrics;
+        }
+      } catch {
+        // ignore malformed heartbeat metrics
+      }
+      if (hbMetrics.server_reachable === false) {
+        return {
+          status: 503,
+          payload: {
+            error: "aiva_model_offline",
+            target: botId ?? target,
+            model: effectiveModel,
+            local_only: workerLocalOnly,
+            server_url: hbMetrics.server_url ?? null,
+            reason:
+              hbMetrics.last_error ??
+              "Local AIVA server is currently unreachable",
+          },
+        };
+      }
+    }
+  }
 
   const opencodeInstalled = detectOpenCodeCliInstalled();
   const directProvider = resolveDirectApiProvider(effectiveModel, opencodeInstalled);
@@ -656,11 +700,13 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
         .get(taskId) as { status?: string } | undefined;
       const terminalUserAction =
         current?.status === "killed" || current?.status === "rejected";
+      const fatalTransportErr = hasFatalCliTransportError(outputTail);
+      const effectiveCode = code === 0 && fatalTransportErr ? 1 : code;
       if (!terminalUserAction) {
         db.prepare(
           "UPDATE agent_tasks SET status = ?, finished_at = ?, duration_ms = ? WHERE id = ?"
         ).run(
-          code === 0 ? "completed" : "failed",
+          effectiveCode === 0 ? "completed" : "failed",
           new Date().toISOString(),
           Date.now() - startedAt,
           taskId
@@ -674,7 +720,7 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
       }
       // Task 3.2: surface the failure reason in the LIVE CONSOLE so the
       // operator instantly sees why the bot failed (offline / API key / etc).
-      if (code === 0 && !terminalUserAction) {
+      if (effectiveCode === 0 && !terminalUserAction) {
         const rawCleanedReply = outputTail
           .replace(ANSI_RE, "")
           .split(/\r?\n/)
@@ -820,8 +866,8 @@ export function executeDispatch(body: DispatchBody): DispatchResult {
           durMs,
           missionId
         );
-      } else if (code !== 0 && !terminalUserAction) {
-        const failure = classifyDispatchFailure(code, outputTail, {
+      } else if (effectiveCode !== 0 && !terminalUserAction) {
+        const failure = classifyDispatchFailure(effectiveCode, outputTail, {
           isPrivate: isPriv,
           botLocalOnly,
           model: effectiveModel,

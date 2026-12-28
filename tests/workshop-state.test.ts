@@ -1045,4 +1045,49 @@ describe("deriveWorkshopState — multi-team roster (D.2a)", () => {
     expect(state.aivaQaCompleted).toBe(true);
     expect(state.crossTeamDelivery?.toTeam).toBe("commercial-pricing");
   });
+
+  it("marks roster bots using aiva/* models as offline when AIVA server is offline while keeping Cloud-backed roster bots idle/online", () => {
+    const snap = baseSnapshot();
+    snap.heartbeats.aiva.status = "offline";
+    snap.heartbeats.aiva_qa.status = "offline";
+    snap.heartbeats.aiva_critic.status = "offline";
+    snap.roleConfigs = {
+      "bot:cost-pricing-analyst": "aiva/qwen3.8-flash-next",
+      "bot:marketing-strategist": "opencode/deepseek-v4.1-flash-free",
+    };
+
+    const state = deriveWorkshopState(snap, [
+      {
+        slug: "executive-secretary",
+        name: "เลขาส่วนตัว",
+        team: "office",
+        model: "aiva/qwen3.8-flash-next",
+        local_only: true,
+      },
+      {
+        slug: "cost-pricing-analyst",
+        name: "นักวิเคราะห์ต้นทุน",
+        team: "commercial-pricing",
+        model: "aiva/qwen3.8-flash-next",
+      },
+      {
+        slug: "marketing-strategist",
+        name: "นักกลยุทธ์การตลาด",
+        team: "marketing",
+        model: "opencode/deepseek-v4.1-flash-free",
+        local_only: false,
+      },
+    ]);
+
+    expect(state.aivaConnState).toBe("offline");
+    expect(
+      state.rosterBots.find((b) => b.slug === "executive-secretary")?.status
+    ).toBe("offline");
+    expect(
+      state.rosterBots.find((b) => b.slug === "cost-pricing-analyst")?.status
+    ).toBe("offline");
+    expect(
+      state.rosterBots.find((b) => b.slug === "marketing-strategist")?.status
+    ).toBe("idle");
+  });
 });

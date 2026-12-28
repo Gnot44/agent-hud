@@ -978,6 +978,7 @@ try {
         }
     }
 
+    $cliExitCode = 0
     try {
         if ($isResumingSession) {
             $null | & $opencodeCli run --session $targetSessionId --model $Model --auto @fileArgs -- $SafePrompt
@@ -988,6 +989,7 @@ try {
         } else {
             $null | & $opencodeCli run --title $RoleTitle --model $Model --auto @fileArgs -- $SafePrompt
         }
+        if ($null -ne $LASTEXITCODE) { $cliExitCode = [int]$LASTEXITCODE }
     }
     finally {
         if ($doSnap -and $preSnap) {
@@ -1000,4 +1002,8 @@ finally {
     if ($null -eq $prevRole) { Remove-Item Env:AIVA_ACTIVE_ROLE -ErrorAction SilentlyContinue } else { $env:AIVA_ACTIVE_ROLE = $prevRole }
     if ($null -eq $prevDepth) { Remove-Item Env:AIVA_CALL_DEPTH -ErrorAction SilentlyContinue } else { $env:AIVA_CALL_DEPTH = $prevDepth }
     Pop-Location
+}
+
+if ($cliExitCode -ne 0) {
+    exit $cliExitCode
 }

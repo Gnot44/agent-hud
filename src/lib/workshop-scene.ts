@@ -2049,7 +2049,7 @@ export function createWorkshopScene(
           color: bot.color,
           hat: bot.hat,
           prop: propsFor(bot.team),
-          withPill: false,
+          withPill: true,
         });
         rig.root.position.set(sx, 0, sz);
         rig.targetPos.set(sx, 0, sz);
@@ -2060,6 +2060,14 @@ export function createWorkshopScene(
         rosterRigs.set(bot.slug, entry);
       }
       seen.add(bot.slug);
+      setPill(
+        entry.rig,
+        bot.status === "offline"
+          ? "offline"
+          : bot.status === "error"
+            ? "error"
+            : "none"
+      );
       const [sx, sz] = slots.standby[entry.slotIdx % slots.standby.length];
       if (bot.status === "working" || bot.status === "awaiting_approval") {
         const [wx, wz, wyaw] = slots.working(entry.slotIdx);
@@ -2072,11 +2080,13 @@ export function createWorkshopScene(
         entry.rig.targetPos.set(sx, 0, sz);
         entry.rig.targetYaw = slots.standbyYaw;
         entry.rig.baseExpr =
-          bot.status === "completed"
-            ? "happy"
-            : bot.status === "error"
-              ? "error"
-              : "calm";
+          bot.status === "offline"
+            ? "offline"
+            : bot.status === "completed"
+              ? "happy"
+              : bot.status === "error"
+                ? "error"
+                : "calm";
         entry.rig.working = false;
       }
     }

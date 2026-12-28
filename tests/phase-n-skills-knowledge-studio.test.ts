@@ -825,11 +825,133 @@ describe("Phase N — Knowledge Studio Skills Sub-Tab & Vault Sync Gate (/api/sk
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       };
+      restore("AGENT_HUD_OPENCODE_CACHE", prevCacheFile);
       restore("AGENT_HUD_OPENCODE_MODELS_CACHE", prevCacheFile);
       restore("AGENT_HUD_OPENCODE_MODELS_OUTPUT", prevOcOut);
       restore("AGENT_HUD_OPENCODE_CONFIG", prevOcCfg);
       restore("AGENT_HUD_PROVIDERS_FILE", prevProv);
       invalidateOpenCodeModelsCache();
+    }
+  });
+
+  it("blocks dispatching to aiva/* bots with 503 aiva_model_offline when AIVA heartbeat is confirmed unreachable, allows Cloud bots, and detects fatal CLI transport errors", async () => {
+    const prevDb = process.env.AGENT_HUD_DB;
+    const prevBotsRoot = process.env.AGENT_HUD_BOTS_ROOT;
+
+    try {
+      const botsRoot = path.join(vaultDir, "06-Bots-Roster");
+      process.env.AGENT_HUD_DB = path.join(tmpRoot, "aiva-offline-guard.db");
+      process.env.AGENT_HUD_BOTS_ROOT = botsRoot;
+
+      const { getDb } = await import("../src/lib/db");
+      const {
+        clearDispatchDedupCache,
+        executeDispatch,
+        hasFatalCliTransportError,
+      } = await import("../src/lib/dispatch-runner");
+
+      fs.mkdirSync(path.join(botsRoot, "executive-secretary"), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(botsRoot, "executive-secretary", "bot.md"),
+        [
+          "---",
+          "name: เลขาส่วนตัว",
+          "team: office",
+          "model: aiva/qwen3.8-flash-next",
+          "local_only: true",
+          "---",
+          "คุณคือเลขาส่วนตัว",
+        ].join("\n"),
+        "utf-8"
+      );
+      fs.mkdirSync(path.join(botsRoot, "marketing-strategist"), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(botsRoot, "marketing-strategist", "bot.md"),
+        [
+          "---",
+          "name: นักกลยุทธ์การตลาด",
+          "team: marketing",
+          "model: opencode/deepseek-v4.1-flash-free",
+          "local_only: false",
+          "---",
+          "คุณคือนักการตลาด",
+        ].join("\n"),
+        "utf-8"
+      );
+
+      const db = getDb();
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO agent_heartbeats (agent_name, status, current_task_id, metrics, last_seen_at)
+         VALUES ('aiva', 'offline', NULL, ?, ?)
+         ON CONFLICT(agent_name) DO UPDATE SET status=excluded.status, metrics=excluded.metrics, last_seen_at=excluded.last_seen_at`
+      ).run(
+        JSON.stringify({
+          server_reachable: false,
+          server_url: "http://10.10.10.230:8000/v1",
+          last_error: "AIVA server unreachable (timeout)",
+        }),
+        now
+      );
+
+      clearDispatchDedupCache();
+      const blocked = executeDispatch({
+        target: "executive-secretary",
+        prompt: "สรุปอีเมลวันนี้ให้หน่อย",
+        working_dir: process.cwd(),
+        dry_run: true,
+      });
+      expect(blocked.status).toBe(503);
+      expect(blocked.payload.error).toBe("aiva_model_offline");
+
+      // Zero stuck running tasks or missions persisted when blocked pre-flight
+      const stuckCount = (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM agent_missions WHERE lead_bot_id = 'executive-secretary'`
+          )
+          .get() as { cnt: number }
+      ).cnt;
+      expect(stuckCount).toBe(0);
+
+      // Cloud-backed bot is NOT blocked by Local AIVA being offline
+      const cloudDry = executeDispatch({
+        target: "marketing-strategist",
+        prompt: "วางกลยุทธ์ตลาด Fleet",
+        working_dir: process.cwd(),
+        dry_run: true,
+      });
+      expect(cloudDry.status).toBe(200);
+      expect(cloudDry.payload.ok).toBe(true);
+
+      // Fatal OpenCode CLI transport error dump (exact reproduction of user's 331s ETIMEDOUT screenshot)
+      const timeoutDump = [
+        "======================================================================",
+        "  Delegating Task to AIVA [Builder] (aiva/qwen3.8-flash-next) | BOT: executive-secretary",
+        "======================================================================",
+        "! retrying (attempt 2): ETIMEDOUT: Unable to connect. Is the computer able to access the url?",
+        "! retrying (attempt 10): ETIMEDOUT: Unable to connect. Is the computer able to access the url?",
+        "! retrying (attempt 11): ETIMEDOUT: Unable to connect. Is the computer able to access the url?",
+        "Error: ETIMEDOUT: Unable to connect. Is the computer able to access the url?",
+      ].join("\n");
+      expect(hasFatalCliTransportError(timeoutDump)).toBe(true);
+
+      // Normal bot prose discussing an error message must NEVER false-positive
+      const normalProse = [
+        "## สรุปการตรวจสอบระบบ",
+        "- ตัวอย่างข้อความเช่น Error: ETIMEDOUT มักเกิดเมื่อไม่ได้ต่อ VPN",
+        "- แนะนำให้ต่อ VPN ก่อนใช้งานครับ",
+      ].join("\n");
+      expect(hasFatalCliTransportError(normalProse)).toBe(false);
+    } finally {
+      if (prevDb === undefined) delete process.env.AGENT_HUD_DB;
+      else process.env.AGENT_HUD_DB = prevDb;
+      if (prevBotsRoot === undefined) delete process.env.AGENT_HUD_BOTS_ROOT;
+      else process.env.AGENT_HUD_BOTS_ROOT = prevBotsRoot;
     }
   });
 });

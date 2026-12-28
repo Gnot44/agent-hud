@@ -382,7 +382,11 @@ export default function MobileCompanionPage() {
           | { error?: string }
           | null;
         setDispatchFeedback(
-          data?.error ? `ส่งไม่สำเร็จ: ${data.error}` : "ส่งคำสั่งไม่สำเร็จ"
+          data?.error === "aiva_model_offline"
+            ? "โมเดล Local AIVA ออฟไลน์อยู่ — หยุดรับงานชั่วคราว (กรุณาต่อ VPN/LAN)"
+            : data?.error
+              ? `ส่งไม่สำเร็จ: ${data.error}`
+              : "ส่งคำสั่งไม่สำเร็จ"
         );
       }
     } catch {

@@ -34,6 +34,7 @@ import {
   SAVE_ADVICE_PROMPT_HINT,
   compileMissionMarkdownReport,
   formatSaveAdviceMarkdownCallout,
+  hasFatalCliTransportError,
   parseConsultDirective,
   parseNextStepDirectives,
   parseSaveAdviceDirective,
@@ -486,14 +487,18 @@ async function defaultExecuteTurn(input: MissionTurnInput): Promise<MissionTurnO
       }
       if (missionId) activeMissionChildren.delete(missionId);
       const cleaned = cleanCliStdout(rawOut);
-      if (code === 0) {
+      const fatalTransportErr = hasFatalCliTransportError(rawOut);
+      const effectiveCode = code === 0 && fatalTransportErr ? 1 : code;
+      if (effectiveCode === 0) {
         resolve({ ok: true, replyText: cleaned, exitCode: 0 });
       } else {
         resolve({
           ok: false,
           replyText: cleaned,
-          exitCode: code,
-          errorSummary: `บอททำงานไม่สำเร็จ (exit ${code ?? "error"})`,
+          exitCode: effectiveCode,
+          errorSummary: fatalTransportErr
+            ? "🔌 ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ของโมเดลได้ (ETIMEDOUT / Offline) — กรุณาตรวจสอบ VPN/LAN หรือสลับโมเดล"
+            : `บอททำงานไม่สำเร็จ (exit ${effectiveCode ?? "error"})`,
         });
       }
     };

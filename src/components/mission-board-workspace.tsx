@@ -22,11 +22,13 @@ import {
   Lock,
   Paperclip,
   Pin,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
   Smartphone,
   Square,
+  WifiOff,
   Wrench,
   X,
   XCircle,
@@ -87,6 +89,7 @@ interface MissionBoardWorkspaceProps {
     action: TaskActionType,
     editedPayload?: string
   ) => Promise<void>;
+  onRetryAiva?: () => Promise<void>;
 }
 
 type SourceFilter = "all" | MissionSourceChannel;
@@ -570,7 +573,9 @@ export function MissionBoardWorkspace({
   prefill,
   onConsumePrefill,
   onTaskAction,
+  onRetryAiva,
 }: MissionBoardWorkspaceProps) {
+  const [retryingAiva, setRetryingAiva] = useState(false);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [readerView, setReaderView] = useState<ReaderSubView>("report");
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
@@ -1291,16 +1296,43 @@ export function MissionBoardWorkspace({
   }, [prefill, applyPrefill, onConsumePrefill]);
 
   // Active model & policy state for the composer
-  const activeRoleKey =
-    dispatchTarget === "builder" || dispatchTarget === "aiva"
-      ? "aiva"
-      : dispatchTarget === "qa" || dispatchTarget === "aiva_qa"
-        ? "aiva_qa"
-        : dispatchTarget === "critic" || dispatchTarget === "aiva_critic"
-          ? "aiva_critic"
-          : `bot:${dispatchTarget}`;
-  const activeTargetModel =
-    roleModels[activeRoleKey] ?? botModels[dispatchTarget] ?? DEFAULT_LOCAL_MODEL;
+  const aivaHb = rawSnapshot?.heartbeats?.aiva;
+  const isAivaServerOffline =
+    aivaHb?.status === "offline" &&
+    aivaHb?.metrics?.fallback_mode !== "antigravity_solo" &&
+    aivaHb?.metrics?.server_reachable === false;
+
+  const getEffectiveModelForSlug = useCallback(
+    (slug: string): string => {
+      const rKey =
+        slug === "builder" || slug === "aiva"
+          ? "aiva"
+          : slug === "qa" || slug === "aiva_qa"
+            ? "aiva_qa"
+            : slug === "critic" || slug === "aiva_critic"
+              ? "aiva_critic"
+              : slug === "chief" || slug === "aiva_chief"
+                ? "aiva_chief"
+                : `bot:${slug}`;
+      return (
+        roleModels[rKey] ??
+        rawSnapshot?.roleConfigs?.[rKey] ??
+        botModels[slug] ??
+        DEFAULT_LOCAL_MODEL
+      ).trim();
+    },
+    [roleModels, rawSnapshot?.roleConfigs, botModels]
+  );
+
+  const isSlugOffline = useCallback(
+    (slug: string): boolean =>
+      isAivaServerOffline &&
+      getEffectiveModelForSlug(slug).toLowerCase().startsWith("aiva/"),
+    [isAivaServerOffline, getEffectiveModelForSlug]
+  );
+
+  const activeTargetModel = getEffectiveModelForSlug(dispatchTarget);
+  const isActiveTargetOffline = isSlugOffline(dispatchTarget);
   const isTargetModelLocal = isLocalModelId(
     activeTargetModel,
     trustedLocalProviders,
@@ -1312,6 +1344,25 @@ export function MissionBoardWorkspace({
     !opencodeInstalled ||
     directApiProviders.some((p) => p.toLowerCase() === activeTargetProvider);
   const isLeafTarget = dispatchTarget === "qa" || dispatchTarget === "critic";
+
+  const handleCheckAivaNow = async () => {
+    setRetryingAiva(true);
+    try {
+      if (onRetryAiva) {
+        await onRetryAiva();
+      } else {
+        await fetch("/api/aiva/health", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "check" }),
+        });
+      }
+    } catch {
+      // SSE stream will reconcile heartbeat status
+    } finally {
+      setRetryingAiva(false);
+    }
+  };
 
   const activeBotPinnedDir = (
     assigneeProfiles[dispatchTarget]?.workingDir ?? ""
@@ -1512,6 +1563,18 @@ export function MissionBoardWorkspace({
       prompt = `ช่วยตรวจสอบและวิเคราะห์ไฟล์ที่แนบมานี้ (${pendingAttachments.map((a) => a.original_name).join(", ")})`;
     }
 
+    if (isSlugOffline(target)) {
+      const prof = assigneeProfilesRef.current[target];
+      const lockedLocal = prof?.localOnly || botLocalOnly[target];
+      setDispatchNotice({
+        tone: "err",
+        text: lockedLocal
+          ? `โมเดล Local AIVA ออฟไลน์อยู่ — @${target} ล็อก 🔒 Local-Only เพื่อปกป้องข้อมูลลับ จึงหยุดรับงานชั่วคราว (กรุณาต่อเครือข่ายภายใน/VPN แล้วกด เช็กสัญญาณ AIVA)`
+          : `โมเดล Local AIVA ออฟไลน์อยู่ — @${target} หยุดรับงานชั่วคราว (กรุณาต่อ VPN/LAN หรือสลับโมเดลของบอทในหน้า Team & Bots ไปใช้ Cloud AI)`,
+      });
+      return;
+    }
+
     isSendingRef.current = true;
     setIsSending(true);
     setDispatchNotice(null);
@@ -1559,13 +1622,17 @@ export function MissionBoardWorkspace({
         const msg =
           code === "duplicate_dispatch_debounced"
             ? "คำสั่งนี้เพิ่งถูกส่งไปแล้วเมื่อสักครู่ — ระบบบล็อกการส่งซ้ำให้อัตโนมัติ"
-            : code === "hybrid_project_blocks_cloud_full_agent"
-              ? `โปรเจกต์โหมด Hybrid บล็อกโมเดล Cloud แบบ Full-Agent — กรุณาสลับ @${target} เป็นโมเดล Local หรือใช้โหมด Direct API`
-              : code === "strict_local_project_requires_local_model"
-                ? `โปรเจกต์นี้ล็อก Local-Only 100% — กรุณาสลับโมเดลของ @${target} เป็น Local ก่อนสั่งงาน`
-                : code === "local_only_requires_local_model"
-                  ? `@${target} ล็อก LOCAL-ONLY — ใช้ได้เฉพาะโมเดล Local เท่านั้น`
-                  : `ส่งคำสั่งไปที่ @${target} ไม่สำเร็จ (${res.status}${code ? `: ${code}` : ""})`;
+            : code === "aiva_model_offline"
+              ? botLocalOnly[target] || assigneeProfilesRef.current[target]?.localOnly
+                ? `โมเดล Local AIVA ออฟไลน์อยู่ — @${target} ล็อก 🔒 Local-Only เพื่อปกป้องข้อมูลลับ จึงหยุดรับงานชั่วคราว (กรุณาต่อ VPN/LAN แล้วกด เช็กสัญญาณ AIVA)`
+                : `โมเดล Local AIVA ออฟไลน์อยู่ — @${target} หยุดรับงานชั่วคราว (กรุณาต่อ VPN/LAN หรือสลับโมเดลของบอทไปใช้ Cloud AI)`
+              : code === "hybrid_project_blocks_cloud_full_agent"
+                ? `โปรเจกต์โหมด Hybrid บล็อกโมเดล Cloud แบบ Full-Agent — กรุณาสลับ @${target} เป็นโมเดล Local หรือใช้โหมด Direct API`
+                : code === "strict_local_project_requires_local_model"
+                  ? `โปรเจกต์นี้ล็อก Local-Only 100% — กรุณาสลับโมเดลของ @${target} เป็น Local ก่อนสั่งงาน`
+                  : code === "local_only_requires_local_model"
+                    ? `@${target} ล็อก LOCAL-ONLY — ใช้ได้เฉพาะโมเดล Local เท่านั้น`
+                    : `ส่งคำสั่งไปที่ @${target} ไม่สำเร็จ (${res.status}${code ? `: ${code}` : ""})`;
         setDispatchNotice({
           tone: code === "duplicate_dispatch_debounced" ? "warn" : "err",
           text: msg,
@@ -3933,6 +4000,12 @@ export function MissionBoardWorkspace({
                             Read-Only
                           </span>
                         )}
+                        {isSlugOffline(hoveredProfile.slug) && (
+                          <span className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-950/60 px-1.5 py-0.2 text-[10px] font-semibold text-rose-200">
+                            <WifiOff className="h-2.5 w-2.5" />
+                            AIVA Offline (หยุดรับงาน)
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-slate-300">
                         {hoveredProfile.description}
@@ -3947,12 +4020,14 @@ export function MissionBoardWorkspace({
                     {botChips.map((slug) => {
                       const prof = getProfile(slug);
                       const isSelected = dispatchTarget === slug;
+                      const chipOffline = isSlugOffline(slug);
                       return (
                         <button
                           key={slug}
                           type="button"
                           data-bot-slug={slug}
-                          title={`${prof.fullName} (@${slug}) — ${prof.description}`}
+                          data-bot-offline={chipOffline ? "true" : undefined}
+                          title={`${prof.fullName} (@${slug})${chipOffline ? " [AIVA OFFLINE — หยุดรับงานชั่วคราว]" : ""} — ${prof.description}`}
                           onMouseEnter={() => setHoveredAssignee(slug)}
                           onMouseLeave={() =>
                             setHoveredAssignee((prev) =>
@@ -3962,8 +4037,12 @@ export function MissionBoardWorkspace({
                           onClick={() => selectAssignee(slug)}
                           className={`inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-[11.5px] font-medium transition-colors ${
                             isSelected
-                              ? "border-cyan-500 bg-cyan-600 text-white"
-                              : "border-slate-800 bg-slate-900/75 text-slate-200 hover:border-slate-600 hover:bg-slate-800/85"
+                              ? chipOffline
+                                ? "border-rose-500/80 bg-rose-950/75 text-rose-100"
+                                : "border-cyan-500 bg-cyan-600 text-white"
+                              : chipOffline
+                                ? "border-dashed border-slate-700/80 bg-slate-950/60 text-slate-400 opacity-75 hover:border-slate-600"
+                                : "border-slate-800 bg-slate-900/75 text-slate-200 hover:border-slate-600 hover:bg-slate-800/85"
                           }`}
                         >
                           <span
@@ -3971,11 +4050,19 @@ export function MissionBoardWorkspace({
                             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                               isSelected ? "ring-1 ring-white/90" : ""
                             }`}
-                            style={{ backgroundColor: prof.color }}
+                            style={{
+                              backgroundColor: chipOffline ? "#64748b" : prof.color,
+                            }}
                           />
                           <span>{prof.shortLabel}</span>
                           {prof.localOnly && (
                             <Lock className="h-2.5 w-2.5 shrink-0 opacity-75" />
+                          )}
+                          {chipOffline && (
+                            <WifiOff
+                              aria-label="ออฟไลน์"
+                              className="h-2.5 w-2.5 shrink-0 text-rose-300"
+                            />
                           )}
                         </button>
                       );
@@ -3996,7 +4083,31 @@ export function MissionBoardWorkspace({
                   </div>
                 </div>
 
-                {isTargetDirectApi && (
+                {isActiveTargetOffline && (
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/45 bg-rose-950/40 px-2.5 py-1.5 text-xs text-rose-200">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <WifiOff className="h-3.5 w-3.5 shrink-0 text-rose-300" />
+                      <span>
+                        {selectedProfile.localOnly || botLocalOnly[dispatchTarget]
+                          ? `โมเดล Local AIVA ออฟไลน์อยู่ — ${selectedProfile.shortLabel} (@${dispatchTarget}) ล็อก 🔒 Local-Only เพื่อปกป้องข้อมูลลับ จึงหยุดรับงานชั่วคราว กรุณาต่อเครือข่ายภายใน/VPN แล้วกดเช็กสัญญาณ`
+                          : `โมเดล Local AIVA ออฟไลน์อยู่ — ${selectedProfile.shortLabel} (@${dispatchTarget} · ${activeTargetModel}) หยุดรับงานชั่วคราว กรุณาต่อ VPN/LAN หรือสลับโมเดลไปใช้ Cloud AI ในหน้า Team & Bots`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={retryingAiva}
+                      onClick={() => void handleCheckAivaNow()}
+                      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-rose-400/50 bg-rose-950/80 px-2 text-[11px] font-semibold text-rose-100 hover:border-rose-300 hover:bg-rose-900/70 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${retryingAiva ? "animate-spin" : ""}`}
+                      />
+                      <span>เช็กสัญญาณ AIVA</span>
+                    </button>
+                  </div>
+                )}
+
+                {isTargetDirectApi && !isActiveTargetOffline && (
                   <div className="mb-2 rounded-lg border border-amber-500/40 bg-amber-950/35 px-2.5 py-1 text-xs text-amber-200">
                     {selectedProfile.shortLabel} (@{dispatchTarget} ·{" "}
                     {activeTargetModel}) · {DIRECT_API_CAPABILITY_BADGE}
@@ -4445,13 +4556,20 @@ export function MissionBoardWorkspace({
                         disabled={
                           isSending ||
                           uploadingAttach ||
+                          isActiveTargetOffline ||
                           (!dispatchInput.trim() &&
                             pendingAttachments.length === 0)
                         }
                         onClick={() => void sendMission()}
+                        title={
+                          isActiveTargetOffline
+                            ? `โมเดล Local AIVA ออฟไลน์อยู่ — ไม่สามารถส่งงานให้ @${dispatchTarget} ได้ในขณะนี้`
+                            : undefined
+                        }
                         className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${
                           isSending ||
                           uploadingAttach ||
+                          isActiveTargetOffline ||
                           (!dispatchInput.trim() &&
                             pendingAttachments.length === 0)
                             ? "cursor-not-allowed border border-slate-700/80 bg-slate-800/80 text-slate-400"
@@ -4462,6 +4580,11 @@ export function MissionBoardWorkspace({
                           <>
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             <span>ส่ง...</span>
+                          </>
+                        ) : isActiveTargetOffline ? (
+                          <>
+                            <WifiOff className="h-3.5 w-3.5 text-rose-300" />
+                            <span>ออฟไลน์</span>
                           </>
                         ) : (
                           <>
